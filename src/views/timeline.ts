@@ -1,6 +1,7 @@
 import { esc, fmtClock, fmtPct, icon } from "../lib/ui";
 import { breakInfo, downInfo, timestampToTimelineMinute, timelineMinuteLabel } from "../lib/market";
 import { state } from "../lib/state";
+import type { ExportStock } from "../lib/export";
 import { renderViewHead } from "./common";
 
 export function timelineExportText(): string {
@@ -32,6 +33,25 @@ export function timelineExportText(): string {
   }
   lines.push("仅供学习复盘，不构成投资建议。");
   return lines.join("\r\n");
+}
+
+/**
+ * 按时间轴当前事件汇总导出股票：主事件 + 补充轨迹按时间排序后稳定去重，
+ * 保留每只票第一次出现的位置。market 留空，交给 exportCode 用代码前缀推导。
+ */
+export function timelineExportStocks(): ExportStock[] {
+  const events = buildEvents();
+  const all = [...events, ...buildSecondaryEvents(events)].sort(
+    (a, b) => a.minute - b.minute || a.code.localeCompare(b.code),
+  );
+  const seen = new Set<string>();
+  const out: ExportStock[] = [];
+  for (const event of all) {
+    if (!event.code || seen.has(event.code)) continue;
+    seen.add(event.code);
+    out.push({ code: event.code, name: event.name });
+  }
+  return out;
 }
 
 type EventKind = "up" | "break" | "down";
@@ -304,6 +324,7 @@ export function renderTimeline(): string {
         <span class="section-sub">集合竞价 → 收盘 · 涨停 / 炸板 / 跌停</span>
         <span class="section-note">${events.length ? `${events.length} 个落点` : ""}</span>
         <button class="timeline-export" data-action="export-timeline" ${day ? "" : "disabled"}>${icon("download", 13)} 导出 TXT</button>
+        <button class="timeline-export" data-action="export-timeline-csv" ${day ? "" : "disabled"} title="按导出模板 CSV（代码/名称/市场）">${icon("download", 13)} 导出 CSV</button>
       </div>
       ${body}
     </div>

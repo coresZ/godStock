@@ -531,6 +531,7 @@ function renderIwcDock(): string {
       <div><h3>同花顺</h3><p>${logged ? `${plates.length} 个板块 · ${members} 只` : "只读同步 · 未登录"}</p></div>
       <div class="watch-dock-tools">
         <button class="iwc-sort-btn" data-iwc-sort title="切换成分股排序：默认 / 涨幅高→低 / 低→高">${iwcSortLabel()}</button>
+        <button class="dock-icon" data-iwc-export title="按导出模板导出同花顺自选">${icon("download", 14)}</button>
         <button class="dock-icon" data-iwc-sync ${!logged || syncing ? "disabled" : ""} title="${logged ? "从同花顺 / 问财同步自选" : "登录后才能同步"}">${icon("refresh", 14)}</button>
         <button class="dock-icon accent" data-iwc-login title="${logged ? "重新打开同花顺登录窗口" : "登录同花顺 / 问财"}">${icon("eye", 15)}</button>
       </div>

@@ -904,24 +904,47 @@ pub async fn export_text(
     state: State<'_, AppState>,
     filename: String,
     content: String,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let mut safe = String::new();
     for ch in filename.chars() {
         if ch.is_alphanumeric() || matches!(ch, '.' | '-' | '_' | '(' | ')' | '（' | '）') {
             safe.push(ch);
         }
     }
-    if !safe.to_ascii_lowercase().ends_with(".txt") {
+    if safe == ".txt" || safe == ".csv" {
+        safe = format!("export{safe}");
+    }
+    let lower = safe.to_ascii_lowercase();
+    if !lower.ends_with(".txt") && !lower.ends_with(".csv") {
         safe.push_str(".txt");
     }
-    if safe == ".txt" {
+    if safe == ".txt" || safe == ".csv" {
         safe = "export.txt".into();
     }
+    let ext = if safe.to_ascii_lowercase().ends_with(".csv") {
+        "csv"
+    } else {
+        "txt"
+    };
     let dir = state.data_dir.join("exports");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(safe);
+
+    // 让用户自己选保存位置：默认仍落在 data/exports，但可以切到任意目录。
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new()
+            .set_directory(&dir)
+            .set_file_name(&safe)
+            .add_filter(if ext == "csv" { "CSV 文件" } else { "文本文件" }, &[ext]);
+        dialog.save_file()
+    })
+    .await
+    .map_err(|e| format!("保存对话框不可用 · {e}"))?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
     std::fs::write(&path, content).map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
+    Ok(Some(path.display().to_string()))
 }
 
 #[tauri::command]

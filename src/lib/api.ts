@@ -81,7 +81,7 @@ export const api = {
   setTheme: (theme: Theme) => call<void>("set_theme", { theme }),
   setUiScale: (scale: number) => call<number>("set_ui_scale", { scale }),
   exportText: (filename: string, content: string) =>
-    call<string>("export_text", { filename, content }),
+    call<string | null>("export_text", { filename, content }),
   getDataInfo: () => call<DataInfo>("get_data_info"),
   clearCache: () => call<void>("clear_cache"),
   getHistoryStatus: () => call<HistoryStatus>("get_history_status"),

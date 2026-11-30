@@ -5194,3 +5194,30 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 @media (max-width: 1200px) {
   .iwc-c-pct { width: 58px; }
 }
+/* 同花顺自选 · 导出模板弹层 */
+.iwc-export-list {
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.iwc-export-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.iwc-export-option:last-child { border-bottom: 0; }
+.iwc-export-option:hover { background: var(--surface-3, var(--surface)); }
+.iwc-export-option input { accent-color: var(--brass); flex: 0 0 auto; }
+.iwc-export-option.is-disabled { opacity: 0.5; cursor: default; }
+.iwc-export-option.is-disabled:hover { background: transparent; }
+.iwc-export-name { flex: 1; min-width: 0; font-size: 11.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iwc-export-count { flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.iwc-export-self { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 12px; background: var(--surface-2); }
+.iwc-export-self .iwc-export-name { color: var(--brass-text); }
+.iwc-export-total { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--brass-text); }

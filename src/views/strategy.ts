@@ -201,7 +201,7 @@ function renderTopbar(): string {
     <div class="strategy-actions">
       <button class="chip strategy-action is-primary" data-strategy-run title="按当前参数重新筛选">${icon("activity", 12)}<span>运行筛选</span></button>
       <button class="chip strategy-action" data-open-profile title="调整 13 项规则参数">${icon("sliders", 12)}<span>参数</span></button>
-      <button class="chip strategy-action" data-strategy-export title="导出候选清单 TXT">${icon("download", 12)}<span>导出</span></button>
+      <button class="chip strategy-action" data-strategy-export title="按导出模板导出候选（代码/名称/市场）">${icon("download", 12)}<span>导出 CSV</span></button>
     </div>
   </div>`;
 }

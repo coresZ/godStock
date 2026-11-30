@@ -779,6 +779,7 @@ function renderIwcBar(): string {
       <button class="chip iwc-sync ${syncing ? "is-busy" : ""}" data-iwc-sync ${!logged || syncing ? "disabled" : ""} title="${logged ? "从问财只读拉取自选板块与自选股" : "登录后才能同步"}">
         ${icon("refresh", 12)}<span>${syncing ? "同步中" : "同步"}</span>
       </button>
+      <button class="chip" data-iwc-export title="按导出模板导出同花顺自选（全部 / 多选非动态板块）">${icon("download", 12)}<span>导出</span></button>
       <button class="chip iwc-logout" data-iwc-logout ${!logged ? "disabled" : ""} title="退出登录并清除本机登录态">
         ${icon("close", 12)}<span>退出</span>
       </button>

@@ -12,7 +12,8 @@ import { renderLadder } from "./views/ladder";
 import { renderOther, sortedLhbBoard, updateOtherStage } from "./views/other";
 import { renderPool, updatePoolStage, updatePoolTable } from "./views/pool";
 import { renderStrategy, renderStrategyStage, updateStrategyStage } from "./views/strategy";
-import { renderTimeline, timelineExportText } from "./views/timeline";
+import { renderTimeline, timelineExportStocks, timelineExportText } from "./views/timeline";
+import { templateCsv } from "./lib/export";
 
 let chart: KLineChart | null = null;
 let timeShareChart: TimeShareChart | null = null;
@@ -44,6 +45,7 @@ let overlayKind:
   | "indicator"
   | "intraday"
   | "context"
+  | "iwc-export"
   | null = null;
 let overlayRoot!: HTMLElement;
 let toastRoot!: HTMLElement;
@@ -1089,48 +1091,24 @@ async function saveStrategyProfileFromForm(): Promise<void> {
   }
 }
 
-function strategyExportText(): string | null {
+function strategyExportCsv(): string | null {
   const result = state.screen;
-  if (!result) return null;
-  const lines = [
-    `一进二候选 · ${result.date}`,
-    `首板 ${result.universe} 只 / 硬过滤通过 ${result.hardPassed} 只 / 候选 ${result.candidates.length} 只`,
-    "",
-    ["名次", "代码", "名称", "首封", "封单比", "开板", "换手", "流通(亿)", "近6月涨停", "近1年最高", "规则分"].join("\t"),
-  ];
-  for (const c of result.candidates) {
-    lines.push(
-      [
-        c.rank ?? "-",
-        c.code,
-        c.name,
-        fmtClock(c.stats.firstSeal),
-        c.stats.sealRatio == null ? "—" : `${(c.stats.sealRatio * 100).toFixed(1)}%`,
-        String(c.stats.openNum),
-        `${c.stats.turnoverRate.toFixed(1)}%`,
-        (c.stats.floatCap / 1e8).toFixed(1),
-        c.stats.limitUp120d == null ? "—" : String(c.stats.limitUp120d),
-        c.stats.maxStreak250d == null ? "—" : `${c.stats.maxStreak250d}板`,
-        c.score.toFixed(0),
-      ].join("\t"),
-    );
-  }
-  lines.push("", "仅为按固定规则筛出的复盘候选，不构成投资建议。");
-  return lines.join("\n");
+  if (!result || !result.candidates.length) return null;
+  return templateCsv(result.candidates.map((c) => ({ code: c.code, name: c.name })));
 }
 
 async function exportStrategy(): Promise<void> {
-  const text = strategyExportText();
-  if (!text) {
+  const csv = strategyExportCsv();
+  if (!csv) {
     toast("没有可导出的候选");
     return;
   }
   const raw = state.screen?.date || state.date || "";
   const date = raw.length === 8 ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}` : raw || "strategy";
   try {
-    const path = await api.exportText(`一进二候选_${date}.txt`, text);
-    const name = path.split(/[\\/]/).pop() || "一进二候选.txt";
-    toast(`已导出：data/exports/${name}`);
+    const path = await api.exportText(`一进二候选_${date}.csv`, csv);
+    if (!path) return;
+    toast(`已导出：${path}`);
   } catch (e) {
     toast(messageFrom(e, "导出失败"), "error");
   }
@@ -1793,6 +1771,10 @@ function handleClick(e: MouseEvent): void {
     void openIwcLogin();
     return;
   }
+  if (target.closest("[data-iwc-export]")) {
+    openIwcExportDialog();
+    return;
+  }
   if (target.closest("[data-iwc-sync]")) {
     void syncIwc(true);
     return;
@@ -2112,6 +2094,9 @@ function handleClick(e: MouseEvent): void {
     case "export-timeline":
       void exportTimeline();
       break;
+    case "export-timeline-csv":
+      void exportTimelineCsv();
+      break;
     case "watch-create-group":
       openGroupDialog("create");
       break;
@@ -2199,8 +2184,26 @@ async function exportTimeline(): Promise<void> {
     const rawDate = state.day?.date || state.date || "";
     const date = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : rawDate || "timeline";
     const path = await api.exportText(`盘口时间轴_${date}.txt`, text);
-    const name = path.split(/[\\/]/).pop() || "盘口时间轴.txt";
-    toast(`已导出：data/exports/${name}`);
+    if (!path) return;
+    toast(`已导出：${path}`);
+  } catch (e) {
+    toast(messageFrom(e, "导出失败"), "error");
+  }
+}
+
+/** 时间轴里出现过的股票按导出模板汇总成 CSV（去重、代码/名称/市场）。 */
+async function exportTimelineCsv(): Promise<void> {
+  const stocks = timelineExportStocks();
+  if (!stocks.length) {
+    toast("没有可导出的时间轴股票");
+    return;
+  }
+  try {
+    const rawDate = state.day?.date || state.date || "";
+    const date = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : rawDate || "timeline";
+    const path = await api.exportText(`盘口时间轴_股票_${date}.csv`, templateCsv(stocks));
+    if (!path) return;
+    toast(`已导出：${path}`);
   } catch (e) {
     toast(messageFrom(e, "导出失败"), "error");
   }
@@ -2291,6 +2294,129 @@ function updateWatchPanel(): void {
 function watchStockFromSelection(sel: ChartSelection): WatchStock {
   const market = sel.market || (sel.code.startsWith("6") || sel.code.startsWith("5") || sel.code.startsWith("9") ? "1" : "0");
   return { code: sel.code, name: sel.name, market };
+}
+
+function openIwcExportDialog(): void {
+  const snapshot = state.iwcSnapshot;
+  if (!snapshot || !snapshot.plates.length) {
+    toast("还没有可导出的同花顺自选，请先同步");
+    return;
+  }
+  const staticPlates = snapshot.plates.filter((plate) => !plate.condition.trim());
+  const dynamicPlates = snapshot.plates.filter((plate) => plate.condition.trim());
+  if (!staticPlates.length && !snapshot.selfStocks.length) {
+    toast("没有可导出的静态板块或自选股");
+    return;
+  }
+  closeOverlay();
+  overlayKind = "iwc-export";
+  const selected = new Set(staticPlates.map((plate) => plate.sn));
+  const plateRow = (plate: (typeof snapshot.plates)[number], dynamic: boolean) => `<label class="iwc-export-option ${dynamic ? "is-disabled" : ""}">
+      <input type="checkbox" data-iwc-export-plate="${esc(plate.sn)}" ${dynamic ? "disabled" : "checked"} />
+      <span class="iwc-export-name">${esc(plate.name)}</span>
+      <span class="iwc-export-count">${plate.members.length} 只</span>
+      ${dynamic ? `<i class="oh-tag is-board">动态</i>` : ""}
+    </label>`;
+  overlayRoot.innerHTML = `<div class="overlay modal-overlay" id="iwc-export-overlay">
+    <div class="overlay-panel small-modal" role="dialog" aria-label="导出同花顺自选">
+      <div class="modal-head">
+        <div><h2>导出同花顺自选</h2><p>导出模板 CSV · 代码,名称,市场</p></div>
+        <button class="modal-close" data-close-iwc-export aria-label="关闭">${icon("close", 15)}</button>
+      </div>
+      <div class="modal-body">
+        <label class="iwc-export-option iwc-export-self">
+          <input type="checkbox" data-iwc-export-self ${snapshot.selfStocks.length ? "checked" : "disabled"} />
+          <span class="iwc-export-name">包含自选股</span>
+          <span class="iwc-export-count">${snapshot.selfStocks.length} 只</span>
+        </label>
+        <div class="setting-label">选择板块</div>
+        <div class="iwc-export-list">
+          ${staticPlates.map((plate) => plateRow(plate, false)).join("")}
+          ${dynamicPlates.map((plate) => plateRow(plate, true)).join("")}
+        </div>
+        <p class="modal-hint">动态板块的成员随条件变化，不参与批量导出；静态板块可多选。导出会按代码去重。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" data-iwc-export-all>全选静态</button>
+        <button class="btn" data-iwc-export-none>清空</button>
+        <span class="iwc-export-total" id="iwc-export-total"></span>
+        <button class="btn" data-close-iwc-export>取消</button>
+        <button class="btn primary" data-iwc-export-confirm>导出 CSV</button>
+      </div>
+    </div>
+  </div>`;
+  const overlay = document.getElementById("iwc-export-overlay")!;
+  const boxes = [...overlay.querySelectorAll<HTMLInputElement>("[data-iwc-export-plate]")];
+  const selfBox = overlay.querySelector<HTMLInputElement>("[data-iwc-export-self]");
+  const total = overlay.querySelector<HTMLElement>("#iwc-export-total");
+  const refreshTotal = () => {
+    const rows = exportIwcRows(selected, selfBox?.checked ?? false);
+    if (total) total.textContent = `${rows.length} 只`;
+  };
+  overlay.querySelectorAll<HTMLElement>("[data-close-iwc-export]").forEach((btn) => btn.addEventListener("click", () => closeOverlay()));
+  overlay.addEventListener("mousedown", (ev) => {
+    if (ev.target === overlay) closeOverlay();
+  });
+  boxes.forEach((box) =>
+    box.addEventListener("change", () => {
+      if (box.checked) selected.add(box.dataset.iwcExportPlate || "");
+      else selected.delete(box.dataset.iwcExportPlate || "");
+      refreshTotal();
+    }),
+  );
+  selfBox?.addEventListener("change", refreshTotal);
+  overlay.querySelector("[data-iwc-export-all]")?.addEventListener("click", () => {
+    boxes.forEach((box) => (box.checked = !box.disabled));
+    boxes.forEach((box) => !box.disabled && selected.add(box.dataset.iwcExportPlate || ""));
+    refreshTotal();
+  });
+  overlay.querySelector("[data-iwc-export-none]")?.addEventListener("click", () => {
+    boxes.forEach((box) => (box.checked = false));
+    selected.clear();
+    refreshTotal();
+  });
+  refreshTotal();
+  overlay.querySelector<HTMLElement>("[data-iwc-export-confirm]")?.addEventListener("click", async () => {
+    const rows = exportIwcRows(selected, selfBox?.checked ?? false);
+    if (!rows.length) {
+      toast("没有可导出的股票");
+      return;
+    }
+    const isAll = selected.size === staticPlates.length && staticPlates.length > 0;
+    const suffix = isAll ? "全部" : `选择${selected.size}个板块`;
+    const rawDate = state.date || "";
+    const date = rawDate.length === 8 ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : rawDate || "iwc";
+    const btn = overlay.querySelector<HTMLButtonElement>("[data-iwc-export-confirm]")!;
+    btn.disabled = true;
+    try {
+      const path = await api.exportText(`同花顺自选_${suffix}_${date}.csv`, templateCsv(rows));
+      if (!path) {
+        btn.disabled = false;
+        return;
+      }
+      closeOverlay();
+      toast(`已导出 ${rows.length} 只：${path}`);
+    } catch (e) {
+      btn.disabled = false;
+      toast(messageFrom(e, "导出失败"), "error");
+    }
+  });
+}
+
+/** 汇总所选静态板块 + 可选自选股的导出行（按代码去重）。 */
+function exportIwcRows(selected: Set<string>, includeSelf: boolean): Array<{ code: string; name: string; market: string }> {
+  const snapshot = state.iwcSnapshot;
+  if (!snapshot) return [];
+  const rows: Array<{ code: string; name: string; market: string }> = [];
+  const seen = new Set<string>();
+  const add = (stock: { code: string; name: string; market: string }) => {
+    if (!stock.code || seen.has(stock.code)) return;
+    seen.add(stock.code);
+    rows.push({ code: stock.code, name: stock.name || stock.code, market: stock.market });
+  };
+  for (const plate of snapshot.plates) if (selected.has(plate.sn)) plate.members.forEach(add);
+  if (includeSelf) snapshot.selfStocks.forEach(add);
+  return rows;
 }
 
 async function openWatchAddDialog(inputStocks: WatchStock[], title: string): Promise<void> {
@@ -3141,7 +3267,7 @@ function openSettings(): void {
         <div class="setting-section">
           <div class="setting-label">关于</div>
           <div class="about-text">
-            天梯 · A股涨停复盘　<b>v1.6.0</b><br />
+            天梯 · A股涨停复盘　<b>v1.6.1</b><br />
             涨停与板块数据来自同花顺公开接口，K线来自东方财富公开接口。<br />
             所有数据仅用于学习复盘，不构成投资建议。快捷键：<b>Ctrl K</b> 搜索，<b>← →</b> 切换交易日，<b>Esc</b> 关闭浮层。
           </div>
