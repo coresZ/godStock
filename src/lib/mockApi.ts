@@ -28,6 +28,9 @@ import {
   buildLhbDetail,
   buildLhbInstitutions,
   buildLhbSeatLog,
+  buildRiskProbe,
+  buildRiskStock,
+  buildRiskUniverse,
   mockCalendar,
   mockDay,
   mockIndices,
@@ -458,7 +461,13 @@ function buildAuction(date: string): AuctionResult {
 }
 
 export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  await delay(cmd === "get_kline" || cmd === "get_day" || cmd === "iwc_sync" ? 460 : 160);
+  const slow =
+    cmd === "get_kline" ||
+    cmd === "get_day" ||
+    cmd === "iwc_sync" ||
+    cmd === "risk_universe" ||
+    cmd === "risk_stock";
+  await delay(slow ? 460 : 160);
   switch (cmd) {
     case "get_calendar":
       return mockCalendar as T;
@@ -771,6 +780,12 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
     }
     case "iwc_get_snapshot":
       return (mockIwcSaved ? cloneIwcSnapshot(mockIwcSaved) : null) as T;
+    case "risk_universe":
+      return buildRiskUniverse() as T;
+    case "risk_stock":
+      return buildRiskStock(String(args?.code ?? "")) as T;
+    case "risk_probe":
+      return buildRiskProbe() as T;
     case "window_control":
     case "open_data_dir":
       return undefined as T;

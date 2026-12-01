@@ -15,6 +15,9 @@ import type {
   LhbDetail,
   LhbInstitutions,
   LhbSeatLog,
+  RiskProbe,
+  RiskStockData,
+  RiskUniverse,
   StockQuote,
   Period,
   ScreenResult,
@@ -127,6 +130,12 @@ export const api = {
   iwcSync: () => call<IwcSnapshot>("iwc_sync"),
   iwcGetSnapshot: () => call<IwcSnapshot | null>("iwc_get_snapshot"),
   iwcLoginWindowOpen: () => call<boolean>("iwc_login_window_open"),
+  /* ——— 其他 · 风险雷达（ST 风险预警） ———
+     risk_universe 拉全市场名单（联想 + 风险警示股名单），risk_stock 拉单只票的
+     财务 / 预告 / 预约披露 / 公告原始素材，规则计算全在前端 lib/risk.ts。 */
+  riskUniverse: (refresh = false) => call<RiskUniverse>("risk_universe", { refresh }),
+  riskStock: (code: string, refresh = false) => call<RiskStockData>("risk_stock", { code, refresh }),
+  riskProbe: () => call<RiskProbe[]>("risk_probe"),
 };
 
 export const isTauri = () => Boolean(tauri());

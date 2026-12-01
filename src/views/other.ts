@@ -24,6 +24,10 @@ import {
 } from "../lib/ui";
 import { renderViewHead } from "./common";
 import { iwcPctClass, iwcPctText, iwcSortedStocks, iwcSortLabel } from "../lib/iwc";
+import { renderRiskStage } from "./risk";
+
+/** 风险雷达模块的 stage（实现全在 views/risk.ts，这里只做转出，供 main.ts 直接用）。 */
+export { renderRiskStage };
 
 /* 其他 · 游资动态：龙虎榜上榜个股、游资名号聚合、机构净买入、营业部席位。
    只做渲染与 data-* 标记，数据加载与动作分发给 main.ts。 */
@@ -49,6 +53,10 @@ const FOOT =
 /** 同花顺自选模块的只读语义：登录态与数据都只在本机，绝不回写问财。 */
 const IWC_FOOT =
   "数据来源：登录同花顺 / 问财后只读拉取你自己账号下的自选板块与自选股。登录态只保存在本机，不保存账号密码；同步只读，不回写问财、不修改网站上的自选。导入仅把成分股 / 自选股复制到本地自选分组，可随时删除。仅作复盘用途，不构成投资建议。";
+
+/** 风险雷达的口径说明：让用户清楚结论是推断，认定权在交易所。 */
+const RISK_FOOT =
+  "数据来源：东方财富公开接口（财务指标、业绩预告、预约披露、公司公告）。口径：财务类退市风险警示依据「净利润（扣非前后孰低）为负且营业收入低于门槛」（沪深主板 3 亿元 / 创业板·科创板 1 亿元 / 北交所 5000 万元）、「期末净资产为负」、「审计意见非标」；规范类事项仅按公告关键词提示，无法替代人工核查。认定权在交易所，仅作复盘用途，不构成投资建议。";
 
 /** 游资等级由接口 YouZiIcon 单独渲染，名号库里同名的标签不再重复展示。 */
 const LEVEL_TAGS = new Set(["一线游资", "顶级游资", "知名游资"]);
@@ -154,6 +162,7 @@ function selectedAgency(): LhbAgency | undefined {
 const MODULES: Array<{ key: OtherModule; label: string; hint: string }> = [
   { key: "lhb", label: "游资动态", hint: "龙虎榜上榜个股 · 游资席位 · 机构动向" },
   { key: "iwc", label: "同花顺自选", hint: "登录同花顺 / 问财后只读同步自己的自选板块与自选股" },
+  { key: "risk", label: "风险雷达", hint: "输入代码 / 名称，看它离 ST 有多远" },
 ];
 
 function renderModuleSwitch(): string {
@@ -180,11 +189,19 @@ export function renderOther(): string {
 
 export function renderOtherStage(): string {
   const isIwc = state.otherModule === "iwc";
+  const isRisk = state.otherModule === "risk";
   return `<div class="oh-scroll" data-stage-module="${state.otherModule}">
     ${renderModuleSwitch()}
-    ${isIwc ? renderIwcStage() : renderLhbStage()}
+    ${renderOtherStageInner()}
   </div>
-  <div class="oh-foot"><span>${icon("info", 12)}</span><span>${isIwc ? IWC_FOOT : FOOT}</span></div>`;
+  <div class="oh-foot"><span>${icon("info", 12)}</span><span>${isRisk ? RISK_FOOT : isIwc ? IWC_FOOT : FOOT}</span></div>`;
+}
+
+/** 模块内容分支（不含切换器与页脚）：风险雷达在 views/risk.ts，其余两个在本文件。 */
+export function renderOtherStageInner(): string {
+  if (state.otherModule === "risk") return renderRiskStage();
+  if (state.otherModule === "iwc") return renderIwcStage();
+  return renderLhbStage();
 }
 
 /** 游资动态模块：保持原有三块骨架不加改动。 */
@@ -211,6 +228,11 @@ export function updateOtherStage(): void {
   if (list) list.scrollTop = listTop;
   const panel = next.querySelector<HTMLElement>(".oh-panel-body");
   if (panel) panel.scrollTop = panelTop;
+}
+
+/** 风险雷达的局部刷新：复用上面这套滚动保留逻辑（切换器与页脚一并重绘，结果一致）。 */
+export function updateRiskStage(): void {
+  updateOtherStage();
 }
 
 /* ————————————————— head ————————————————— */

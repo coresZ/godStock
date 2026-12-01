@@ -3,6 +3,7 @@ mod commands;
 mod db;
 mod lhb;
 mod models;
+mod risk;
 mod source;
 mod splash;
 mod strategy;
@@ -175,7 +176,10 @@ pub fn run() {
             commands::iwc_login_window_open,
             commands::iwc_logout,
             commands::iwc_sync,
-            commands::iwc_get_snapshot
+            commands::iwc_get_snapshot,
+            commands::risk_universe,
+            commands::risk_stock,
+            commands::risk_probe
         ])
         .run(tauri::generate_context!())
         .expect("error while running tianti");

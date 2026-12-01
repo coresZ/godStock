@@ -20,6 +20,9 @@ import type {
   OtherTab,
   Period,
   PoolKind,
+  RiskProbe,
+  RiskStockData,
+  RiskUniverseItem,
   ScreenResult,
   SearchItem,
   Stock,
@@ -140,6 +143,29 @@ export interface AppState {
   iwcQuoteAt: number;
   /** 板块内成分股排序：默认 / 涨幅高→低 / 低→高 */
   iwcSort: "default" | "pctDesc" | "pctAsc";
+  /* ——— 其他 · 风险雷达（ST 风险预警） ——— */
+  /** 全市场股票池：搜索联想 + 风险警示股名单，只做进程内缓存 */
+  riskUniverse: RiskUniverseItem[];
+  /** 名单抓取时间（unix 秒），0 表示尚未拉取 */
+  riskUniverseAt: number;
+  riskUniverseLoading: boolean;
+  /** 名单为空时的可读原因（接口不可用时仍允许按代码查询） */
+  riskUniverseError: string | null;
+  /** 当前查询结果；null 表示还没查过 */
+  riskData: RiskStockData | null;
+  /** 搜索框内容（重渲染后回填，避免结果回来时清空输入） */
+  riskQuery: string;
+  /** 当前结果对应的 6 位代码 */
+  riskCode: string;
+  riskLoading: boolean;
+  riskError: string | null;
+  /** 左列：风险警示股名单 / 判定规则说明 */
+  riskPane: "list" | "help";
+  /** 名单过滤词 */
+  riskFilter: string;
+  /** 数据源自检结果，null 表示没自检过 */
+  riskProbe: RiskProbe[] | null;
+  riskProbing: boolean;
 }
 
 const DEFAULT_CHART_RANGES: Record<Period, number> = {
@@ -301,7 +327,23 @@ export const state: AppState = {
   iwcQuotes: {},
   iwcQuoteAt: 0,
   iwcSort: "default",
+  riskUniverse: [],
+  riskUniverseAt: 0,
+  riskUniverseLoading: false,
+  riskUniverseError: null,
+  riskData: null,
+  riskQuery: "",
+  riskCode: "",
+  riskLoading: false,
+  riskError: null,
+  riskPane: "list",
+  riskFilter: "",
+  riskProbe: null,
+  riskProbing: false,
 };
+
+/** 「其他」页的模块顺序，同时作为 hash 第二段的合法值（`#/other/risk`）。 */
+export const OTHER_MODULES: readonly OtherModule[] = ["lhb", "iwc", "risk"];
 
 export function parseHash(): { view: ViewName; code: string } {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -309,7 +351,11 @@ export function parseHash(): { view: ViewName; code: string } {
   if (view === "pool") return { view: "pool", code: "" };
   if (view === "timeline") return { view: "timeline", code: "" };
   if (view === "strategy") return { view: "strategy", code: "" };
-  if (view === "other") return { view: "other", code: "" };
+  if (view === "other") {
+    // 「其他」页的第二段是模块名（可直接分享 / 收藏），不是股票代码。
+    const mod = (OTHER_MODULES as readonly string[]).includes(code) ? code : "";
+    return { view: "other", code: mod };
+  }
   if (view === "chart" && code) return { view: "chart", code };
   return { view: "ladder", code: "" };
 }

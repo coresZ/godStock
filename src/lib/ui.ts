@@ -44,6 +44,12 @@ const ICONS: Record<string, string> = {
     '<path d="M4 8.2c0-1.2 1-2.2 2.2-2.2h11.6c1.2 0 2.2 1 2.2 2.2v9.6c0 1.2-1 2.2-2.2 2.2H6.2c-1.2 0-2.2-1-2.2-2.2Z"/><path d="M4 8.5h16M15.2 13h3.6"/>',
   grid:
     '<rect x="4" y="4" width="6.4" height="6.4" rx="1.5"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.5"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.5"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.5"/>',
+  shield:
+    '<path d="M12 3.1 19.2 6v5.7c0 4.3-3 7.5-7.2 9.2-4.2-1.7-7.2-4.9-7.2-9.2V6Z"/><path d="m9.1 12.1 2 2 3.8-4"/>',
+  radar:
+    '<circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="4.4"/><path d="M12 12l4.6-4.6"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/>',
+  alert:
+    '<path d="M12 4.1 20.3 19H3.7Z"/><path d="M12 9.5v4.1M12 16.3v.2"/>',
 };
 
 export function icon(name: keyof typeof ICONS | string, size = 20, cls = ""): string {

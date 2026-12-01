@@ -322,6 +322,21 @@ pub fn init(path: &Path) -> Result<()> {
             message TEXT NOT NULL DEFAULT ''
         );
 
+        -- 「其他 · 风险雷达」全市场名单缓存：约 5800 行，每次抓取整份覆盖。
+        -- 元信息单独一行（报告期 / 抓取时间 / 上次警告），TTL 判断只看它。
+        CREATE TABLE IF NOT EXISTS risk_universe (
+            code TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            market TEXT NOT NULL DEFAULT '',
+            seq INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS risk_universe_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            report_date TEXT NOT NULL DEFAULT '',
+            fetched_at INTEGER NOT NULL DEFAULT 0,
+            warning TEXT NOT NULL DEFAULT ''
+        );
+
         CREATE INDEX IF NOT EXISTS idx_limit_up_streak ON limit_up (date, streak);
         CREATE INDEX IF NOT EXISTS idx_tick_date ON limit_up_tick (date, code);
         CREATE INDEX IF NOT EXISTS idx_sectors_date ON sectors (date, limit_up_num);
@@ -1283,6 +1298,8 @@ pub fn clear_cache(conn: &mut Connection) -> Result<()> {
         "iwc_plate_member",
         "iwc_self_stock",
         "iwc_sync",
+        "risk_universe",
+        "risk_universe_meta",
     ] {
         tx.execute(&format!("DELETE FROM {}", table), [])?;
     }
@@ -2051,6 +2068,87 @@ pub fn fill_stock_names(conn: &Connection, rows: &[(String, String, String)]) ->
     }
     tx.commit()?;
     Ok(())
+}
+
+/* ————————————————— risk（「其他 · 风险雷达」全市场名单缓存） ————————————————— */
+
+/// `risk_universe` 的一行：代码 / 简称 / 东财板块名（哪些算「风险警示板」由前端判定）。
+pub struct RiskUniverseRow {
+    pub code: String,
+    pub name: String,
+    pub market: String,
+}
+
+/// `risk_universe_meta` 的一行：名单所属报告期、抓取时间与上一次的警告文案。
+pub struct RiskUniverseMeta {
+    pub report_date: String,
+    pub fetched_at: i64,
+    pub warning: Option<String>,
+}
+
+/// 覆盖写入名单 + 元信息。表不大（约 5800 行），整份重写比增量同步简单可靠。
+/// 用 `unchecked_transaction` 是因为接口层拿到的是 `&Connection`（只读连接），
+/// 且必须和元信息一起提交 —— 否则会留下「元信息是新的、名单是空的」半份状态。
+pub fn save_risk_universe(
+    conn: &Connection,
+    meta: &RiskUniverseMeta,
+    rows: &[RiskUniverseRow],
+) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM risk_universe", [])?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR REPLACE INTO risk_universe(code,name,market,seq) VALUES (?1,?2,?3,?4)",
+        )?;
+        for (seq, row) in rows.iter().enumerate() {
+            stmt.execute(params![row.code, row.name, row.market, seq as i64])?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO risk_universe_meta(id,report_date,fetched_at,warning) VALUES (1,?1,?2,?3)
+         ON CONFLICT(id) DO UPDATE SET report_date=excluded.report_date,
+           fetched_at=excluded.fetched_at, warning=excluded.warning",
+        params![
+            meta.report_date,
+            meta.fetched_at,
+            meta.warning.clone().unwrap_or_default()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 读名单元信息；从没抓过时返回 `None`（调用方据此直接走网络）。
+pub fn load_risk_universe_meta(conn: &Connection) -> Result<Option<RiskUniverseMeta>> {
+    let row: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT report_date, fetched_at, warning FROM risk_universe_meta WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(report_date, fetched_at, warning)| RiskUniverseMeta {
+        report_date,
+        fetched_at,
+        warning: if warning.is_empty() { None } else { Some(warning) },
+    }))
+}
+
+/// 按写入顺序读回整份名单（`RiskUniverse.items` 的顺序 = 代码升序）。
+pub fn load_risk_universe(conn: &Connection) -> Result<Vec<RiskUniverseRow>> {
+    let mut stmt = conn.prepare("SELECT code,name,market FROM risk_universe ORDER BY seq ASC, code ASC")?;
+    let iter = stmt.query_map([], |r| {
+        Ok(RiskUniverseRow {
+            code: r.get(0)?,
+            name: r.get(1)?,
+            market: r.get(2)?,
+        })
+    })?;
+    let mut rows = Vec::new();
+    for row in iter {
+        rows.push(row?);
+    }
+    Ok(rows)
 }
 
 /* ————————————————— 测试 ————————————————— */

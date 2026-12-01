@@ -1411,3 +1411,35 @@ pub async fn iwc_get_snapshot(state: State<'_, AppState>) -> Result<Option<IwcSn
     let conn = state_conn(&state)?;
     db::load_iwc_snapshot(&conn).map_err(|e| err(e))
 }
+
+/* ——— 其他 · 风险雷达（ST 风险预警） ———
+   抓取与解析全在 `risk.rs`；规则计算在前端 `src/lib/risk.ts`。 */
+
+/// 全市场 A 股名单（联想 + 风险警示股名单）。落 SQLite，TTL 12 小时。
+#[tauri::command]
+pub async fn risk_universe(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<crate::risk::RiskUniverse, String> {
+    crate::risk::universe(&state.client, &state.db_path, refresh.unwrap_or(false))
+        .await
+        .map_err(|e| err(e))
+}
+
+/// 单只票的原始素材。纯进程内缓存，TTL 30 分钟。
+#[tauri::command]
+pub async fn risk_stock(
+    state: State<'_, AppState>,
+    code: String,
+    refresh: Option<bool>,
+) -> Result<crate::risk::RiskStockData, String> {
+    crate::risk::stock(&state.client, &code, refresh.unwrap_or(false))
+        .await
+        .map_err(|e| err(e))
+}
+
+/// 数据源自检：财报 / 披露日历 / 公告各测一次。
+#[tauri::command]
+pub async fn risk_probe(state: State<'_, AppState>) -> Result<Vec<crate::risk::RiskProbe>, String> {
+    Ok(crate::risk::probe(&state.client).await)
+}

@@ -342,8 +342,8 @@ export interface AuctionResult {
 
 /* ————————————————— other · 模块切换 ————————————————— */
 
-/** 「其他」页的两个模块：游资动态（龙虎榜） / 同花顺自选（问财只读同步）。 */
-export type OtherModule = "lhb" | "iwc";
+/** 「其他」页的三个模块：游资动态（龙虎榜） / 同花顺自选（问财只读同步） / 风险雷达（ST 预警）。 */
+export type OtherModule = "lhb" | "iwc" | "risk";
 
 /* ————————————————— other · 游资动态（龙虎榜） ————————————————— */
 
@@ -540,4 +540,111 @@ export interface IwcSnapshot {
   syncedAt: number;
   userId: string;
   warnings: string[];
+}
+
+/* ————————————————— other · 风险雷达（ST 风险预警） ————————————————— */
+
+export type RiskSource = "network" | "cache";
+
+/** 全市场股票池条目：既做搜索联想，也用来筛「风险警示股名单」。 */
+export interface RiskUniverseItem {
+  code: string;
+  name: string;
+  /** 东财板块名，如「沪市主板」「风险警示板」；取不到为空串 */
+  market: string;
+}
+
+/** 全市场名单；items 已按代码去重升序。 */
+export interface RiskUniverse {
+  items: RiskUniverseItem[];
+  /** 名单所属报告期 YYYY-MM-DD，用于说明口径 */
+  reportDate: string;
+  source: RiskSource;
+  /** unix 秒 */
+  fetchedAt: number;
+  warning: string | null;
+}
+
+/** 主要财务指标一期（年报或季报）。金额单位：元，比率为百分数。 */
+export interface RiskFinRow {
+  /** 报告期 YYYY-MM-DD */
+  reportDate: string;
+  /** 「年报」/「三季报」…，缺失为空串 */
+  reportType: string;
+  /** 展示名，如「2024年报」 */
+  reportName: string;
+  revenue: number | null;
+  netProfit: number | null;
+  /** 扣非净利润 */
+  kcfProfit: number | null;
+  /** 归母净资产 */
+  equity: number | null;
+  /** 每股净资产（元） */
+  bps: number | null;
+  /** 资产负债率 % */
+  debtRatio: number | null;
+  revenueYoy: number | null;
+  netProfitYoy: number | null;
+  kcfYoy: number | null;
+  /** 加权 ROE % */
+  roe: number | null;
+}
+
+/** 业绩预告。 */
+export interface RiskForecastRow {
+  /** 公告日 YYYY-MM-DD */
+  noticeDate: string;
+  /** 预告期 YYYY-MM-DD */
+  reportDate: string;
+  /** 预亏 / 续亏 / 首亏 / 预减 / 略减 … */
+  predictType: string;
+  predictContent: string;
+}
+
+/** 定期报告预约披露。 */
+export interface RiskAppointRow {
+  /** 报告期 YYYY-MM-DD */
+  reportDate: string;
+  /** 「4」年报 / 「3」三季报 … */
+  reportType: string;
+  reportName: string;
+  /** 预约披露日 YYYY-MM-DD */
+  appointDate: string;
+  /** 实际披露日 YYYY-MM-DD，未披露为空串 */
+  publishDate: string;
+}
+
+export interface RiskAnnRow {
+  /** 公告日 YYYY-MM-DD */
+  date: string;
+  title: string;
+}
+
+/** 单只股票的风险雷达原料；规则计算在前端（src/lib/risk.ts）完成。 */
+export interface RiskStockData {
+  code: string;
+  name: string;
+  /** 东财板块名（判断是否在风险警示板） */
+  market: string;
+  /** 年报，新 → 旧，最多 7 期 */
+  annual: RiskFinRow[];
+  /** 全部定期报告，新 → 旧，最多 6 期 */
+  periods: RiskFinRow[];
+  forecast: RiskForecastRow[];
+  appoint: RiskAppointRow[];
+  /** 最近 100 条公告，新 → 旧 */
+  announcements: RiskAnnRow[];
+  source: RiskSource;
+  /** unix 秒 */
+  fetchedAt: number;
+  warnings: string[];
+}
+
+/** 数据源自检单路结果。 */
+export interface RiskProbe {
+  /** 「财报」「披露日历」「公告」 */
+  name: string;
+  ok: boolean;
+  ms: number;
+  note: string;
 }

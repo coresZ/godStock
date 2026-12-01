@@ -18,6 +18,14 @@ import type {
   LhbSeatLog,
   LhbSeatTrade,
   LhbStock,
+  RiskAnnRow,
+  RiskAppointRow,
+  RiskFinRow,
+  RiskForecastRow,
+  RiskProbe,
+  RiskStockData,
+  RiskUniverse,
+  RiskUniverseItem,
   SearchItem,
   Stock,
 } from "./types";
@@ -607,3 +615,398 @@ export const mockIwcSnapshot: IwcSnapshot = {
     "自选股中有 1 只已停牌，导入本地自选时按原样保留",
   ],
 };
+
+/* ————————————————— other · 风险雷达（ST 风险预警） ————————————————— */
+
+/**
+ * Dev 用的风险雷达题材库。规则引擎在 `src/lib/risk.ts`，这里只提供「原料」：
+ * 全市场名单、单只票的年报 / 季报 / 业绩预告 / 预约披露 / 公告。
+ * 种子按真实口径构造，覆盖：已戴帽（*ST / ST）、未戴帽但财务触线、
+ * 未戴帽但立案未结案、实控人被立案（不进结论）、完全健康的盈利公司。
+ */
+
+/** 股票池：[代码, 名称, 东财板块名]。板块名里带「风险警示板」即交易所口径的风险警示股。 */
+const RISK_UNIVERSE_SEEDS: Array<[string, string, string]> = [
+  ["000010", "*ST美丽", "深交所风险警示板"],
+  ["000078", "ST海王", "深交所风险警示板"],
+  ["000587", "*ST金洲", "深交所风险警示板"],
+  ["000793", "ST华闻", "深交所风险警示板"],
+  ["002366", "ST海核", "深交所风险警示板"],
+  ["002427", "*ST尤夫", "深交所风险警示板"],
+  ["002496", "*ST辉丰", "深交所风险警示板"],
+  ["600091", "*ST明科", "上交所风险警示板"],
+  ["600265", "*ST景谷", "上交所风险警示板"],
+  ["600289", "ST信通", "上交所风险警示板"],
+  ["600388", "ST龙净", "上交所风险警示板"],
+  ["600870", "*ST厦华", "上交所风险警示板"],
+  ["300555", "ST路通", "深交所创业板"],
+  ["688022", "ST瀚川", "上交所科创板"],
+  ["920023", "*ST田野", "北京证券交易所"],
+  ["603189", "*ST网达", "上交所主板"],
+  ["600519", "贵州茅台", "上交所主板"],
+  ["601318", "中国平安", "上交所主板"],
+  ["601398", "工商银行", "上交所主板"],
+  ["601899", "紫金矿业", "上交所主板"],
+  ["603259", "药明康德", "上交所主板"],
+  ["605255", "天普股份", "上交所主板"],
+  ["000001", "平安银行", "深交所主板"],
+  ["000002", "万科A", "深交所主板"],
+  ["000333", "美的集团", "深交所主板"],
+  ["000520", "凤凰航运", "深交所主板"],
+  ["000651", "格力电器", "深交所主板"],
+  ["000858", "五粮液", "深交所主板"],
+  ["000877", "天山股份", "深交所主板"],
+  ["002148", "北纬科技", "深交所主板"],
+  ["002594", "比亚迪", "深交所主板"],
+  ["002714", "牧原股份", "深交所主板"],
+  ["300059", "东方财富", "深交所创业板"],
+  ["300124", "汇川技术", "深交所创业板"],
+  ["300169", "天晟新材", "深交所创业板"],
+  ["300308", "中际旭创", "深交所创业板"],
+  ["300660", "江苏雷利", "深交所创业板"],
+  ["300750", "宁德时代", "深交所创业板"],
+  ["600095", "湘财股份", "上交所主板"],
+  ["688981", "中芯国际", "上交所科创板"],
+  ["688111", "金山办公", "上交所科创板"],
+  ["920001", "华维设计", "北京证券交易所"],
+  ["920118", "太湖远大", "北京证券交易所"],
+];
+
+/** 单只票的原料种子；`riskStockSeedOf` 对未收录的代码会合成一份健康财报。 */
+interface RiskStockSeed {
+  code: string;
+  name: string;
+  market: string;
+  /** 最近一份年报（2025）的主要指标，金额单位：元 */
+  annual: { revenue: number; np: number; kcf?: number; equity: number; bps: number; debt: number };
+  /** 年报之间的营收年增速，0 表示持平 */
+  growth: number;
+  /** 最新一期定期报告（默认 2026 三季报）相对 2025 年报的比例 */
+  periodRatio?: number;
+  /** 连续亏损年数（≥2 才计入持续经营信号） */
+  lossYears?: number;
+  forecast?: RiskForecastRow;
+  appoint?: RiskAppointRow[];
+  announcements: RiskAnnRow[];
+}
+
+const RISK_STOCK_SEEDS: RiskStockSeed[] = [
+  {
+    code: "000010",
+    name: "*ST美丽",
+    market: "深交所风险警示板",
+    annual: { revenue: 210_000_000, np: -31_000_000, equity: 185_000_000, bps: 0.21, debt: 89.15 },
+    growth: -0.12,
+    periodRatio: 0.74,
+    lossYears: 3,
+    forecast: {
+      noticeDate: "2026-10-20",
+      reportDate: "2026-12-31",
+      predictType: "续亏",
+      predictContent: "预计2026年度归属于上市公司股东的净利润为负值，亏损约 3,000 万元至 4,500 万元。",
+    },
+    appoint: [
+      { reportDate: "2026-12-31", reportType: "4", reportName: "2026年 年报", appointDate: "2027-04-28", publishDate: "" },
+    ],
+    announcements: [
+      { date: "2026-11-20", title: "关于公司股票被实施退市风险警示的公告" },
+      { date: "2026-11-18", title: "关于收到中国证监会立案告知书的公告" },
+      { date: "2026-10-30", title: "2026年第三季度报告" },
+      { date: "2026-09-15", title: "关于公司控股股东非经营性资金占用事项的进展公告" },
+      { date: "2026-08-28", title: "关于公司股票可能被终止上市的风险提示公告" },
+      { date: "2026-07-22", title: "关于公司股票停牌进展的公告" },
+      { date: "2026-06-18", title: "2025年年度报告（更正版）" },
+      { date: "2026-04-29", title: "关于前期会计差错更正的公告" },
+    ],
+  },
+  {
+    code: "600519",
+    name: "贵州茅台",
+    market: "上交所主板",
+    annual: { revenue: 133_283_652_509, np: 64_467_425_982, equity: 280_421_617_023, bps: 216.95, debt: 11.9 },
+    growth: 0.12,
+    periodRatio: 0.76,
+    announcements: [
+      { date: "2026-10-26", title: "2026年第三季度报告" },
+      { date: "2026-08-20", title: "2026年半年度报告" },
+      { date: "2026-06-12", title: "2025年度股东大会决议公告" },
+      { date: "2026-04-02", title: "2025年年度报告" },
+      { date: "2026-03-15", title: "关于2025年度利润分配方案的公告" },
+    ],
+  },
+  {
+    code: "300750",
+    name: "宁德时代",
+    market: "深交所创业板",
+    annual: { revenue: 362_012_000_000, np: 50_845_000_000, equity: 262_930_000_000, bps: 59.82, debt: 58.6 },
+    growth: 0.11,
+    periodRatio: 0.79,
+    announcements: [
+      { date: "2026-10-25", title: "2026年第三季度报告" },
+      { date: "2026-09-08", title: "关于签订重大日常经营合同的公告" },
+      { date: "2026-08-18", title: "2026年半年度报告" },
+      { date: "2026-04-15", title: "2025年年度报告" },
+    ],
+  },
+  {
+    code: "300169",
+    name: "天晟新材",
+    market: "深交所创业板",
+    annual: { revenue: 540_000_000, np: -28_000_000, equity: 1_120_000_000, bps: 3.42, debt: 62.4 },
+    growth: -0.06,
+    periodRatio: 0.71,
+    announcements: [
+      { date: "2026-10-25", title: "2026年第三季度报告" },
+      { date: "2026-09-12", title: "关于收到中国证监会立案告知书的公告" },
+      { date: "2026-08-15", title: "关于公司股东部分股份解除质押的公告" },
+      { date: "2026-04-25", title: "2025年年度报告" },
+    ],
+  },
+  {
+    code: "000520",
+    name: "凤凰航运",
+    market: "深交所主板",
+    annual: { revenue: 255_000_000, np: -62_000_000, equity: 96_000_000, bps: 0.48, debt: 86.2 },
+    growth: -0.08,
+    periodRatio: 0.69,
+    lossYears: 2,
+    forecast: {
+      noticeDate: "2026-10-15",
+      reportDate: "2026-12-31",
+      predictType: "预亏",
+      predictContent: "预计2026年度归属于上市公司股东的净利润为负值，预计亏损约 5,000 万元至 7,000 万元。",
+    },
+    announcements: [
+      { date: "2026-10-28", title: "2026年第三季度报告" },
+      { date: "2026-10-15", title: "2026年度业绩预告" },
+      { date: "2026-08-26", title: "2026年半年度报告" },
+      { date: "2026-07-10", title: "关于收到政府补助的公告" },
+      { date: "2026-04-26", title: "2025年年度报告" },
+    ],
+  },
+  {
+    code: "000877",
+    name: "天山股份",
+    market: "深交所主板",
+    annual: { revenue: 8_240_000_000, np: -351_000_000, equity: 12_800_000_000, bps: 14.82, debt: 71.5 },
+    growth: -0.04,
+    periodRatio: 0.72,
+    lossYears: 2,
+    announcements: [
+      { date: "2026-10-29", title: "2026年第三季度报告" },
+      { date: "2026-08-22", title: "2026年半年度报告" },
+      { date: "2026-05-18", title: "关于全资子公司完成工商变更登记的公告" },
+      { date: "2026-04-20", title: "2025年年度报告" },
+    ],
+  },
+  {
+    code: "300660",
+    name: "江苏雷利",
+    market: "深交所创业板",
+    annual: { revenue: 1_820_000_000, np: 212_000_000, equity: 3_240_000_000, bps: 10.28, debt: 34.1 },
+    growth: 0.09,
+    periodRatio: 0.74,
+    announcements: [
+      { date: "2026-10-25", title: "2026年第三季度报告" },
+      { date: "2026-10-08", title: "关于公司实际控制人收到中国证监会立案告知书的公告" },
+      { date: "2026-08-19", title: "2026年半年度报告" },
+      { date: "2026-04-22", title: "2025年年度报告" },
+    ],
+  },
+  {
+    code: "600095",
+    name: "湘财股份",
+    market: "上交所主板",
+    annual: { revenue: 2_210_000_000, np: 121_000_000, equity: 8_960_000_000, bps: 3.51, debt: 46.8 },
+    growth: 0.06,
+    periodRatio: 0.75,
+    announcements: [
+      { date: "2026-10-28", title: "2026年第三季度报告" },
+      { date: "2026-09-20", title: "关于公司董事收到中国证监会立案告知书的公告" },
+      { date: "2026-08-21", title: "2026年半年度报告" },
+      { date: "2026-04-24", title: "2025年年度报告" },
+    ],
+  },
+];
+
+/** 未收录代码的兜底：按代码数字生成一家「盈利、营收远高于红线」的健康公司。 */
+function riskFallbackSeed(code: string): RiskStockSeed {
+  const digits = Number(code.replace(/\D/g, "").slice(-4)) || 7;
+  const revenue = (3_600_000_000 + digits * 120_000_000) * 1.0;
+  const np = revenue * 0.11;
+  const equity = revenue * 1.24;
+  return {
+    code,
+    name: `模拟股票${code.slice(-3)}`,
+    market: "上交所主板",
+    annual: { revenue, np, equity, bps: equity / 1_000_000_000, debt: 41.2 },
+    growth: 0.07,
+    periodRatio: 0.75,
+    announcements: [
+      { date: "2026-10-26", title: "2026年第三季度报告" },
+      { date: "2026-08-20", title: "2026年半年度报告" },
+      { date: "2026-04-18", title: "2025年年度报告" },
+    ],
+  };
+}
+
+function riskStockSeedOf(code: string): RiskStockSeed {
+  const hit = RISK_STOCK_SEEDS.find((seed) => seed.code === code);
+  if (hit) return hit;
+  const listed = RISK_UNIVERSE_SEEDS.find((item) => item[0] === code);
+  if (listed) {
+    const seed = riskFallbackSeed(listed[0]);
+    return { ...seed, name: listed[1], market: listed[2] };
+  }
+  return riskFallbackSeed(code);
+}
+
+/** 年报期数（含最新一期年报）。 */
+const RISK_ANNUAL_YEARS = [2025, 2024, 2023, 2022, 2021, 2020, 2019];
+
+function riskRound(v: number, digits = 2): number {
+  const base = 10 ** digits;
+  return Math.round(v * base) / base;
+}
+
+function riskFinRow(
+  reportDate: string,
+  reportType: string,
+  reportName: string,
+  v: { revenue: number; np: number; kcf: number; equity: number; bps: number; debt: number },
+  yoy: { rev: number | null; np: number | null },
+): RiskFinRow {
+  return {
+    reportDate,
+    reportType,
+    reportName,
+    revenue: riskRound(v.revenue, 2),
+    netProfit: riskRound(v.np, 2),
+    kcfProfit: riskRound(v.kcf, 2),
+    equity: riskRound(v.equity, 2),
+    bps: riskRound(v.bps, 4),
+    debtRatio: riskRound(v.debt, 2),
+    revenueYoy: yoy.rev === null ? null : riskRound(yoy.rev, 2),
+    netProfitYoy: yoy.np === null ? null : riskRound(yoy.np, 2),
+    kcfYoy: yoy.np === null ? null : riskRound(yoy.np, 2),
+    roe: v.equity > 0 ? riskRound((v.np / v.equity) * 100, 2) : null,
+  };
+}
+
+/** 按种子滚动生成 7 期年报，新 → 旧。 */
+function buildRiskAnnual(seed: RiskStockSeed): RiskFinRow[] {
+  const rows: RiskFinRow[] = [];
+  let revenue = seed.annual.revenue;
+  let np = seed.annual.np;
+  let equity = seed.annual.equity;
+  let bps = seed.annual.bps;
+  for (let i = 0; i < RISK_ANNUAL_YEARS.length; i += 1) {
+    const year = RISK_ANNUAL_YEARS[i];
+    const prevRevenue = revenue / (1 + seed.growth);
+    const prevNp = seed.lossYears && seed.lossYears > 0 ? np : np / (1 + seed.growth);
+    rows.push(
+      riskFinRow(
+        `${year}-12-31`,
+        "年报",
+        `${year}年报`,
+        { revenue, np, kcf: np * 0.94, equity, bps, debt: seed.annual.debt },
+        {
+          rev: i === RISK_ANNUAL_YEARS.length - 1 ? null : (revenue - prevRevenue) / Math.abs(prevRevenue) * 100,
+          np: i === RISK_ANNUAL_YEARS.length - 1 || np === 0 ? null : (np - prevNp) / Math.abs(prevNp) * 100,
+        },
+      ),
+    );
+    revenue = prevRevenue;
+    np = prevNp;
+    equity /= 1 + seed.growth * 0.6;
+    bps /= 1 + seed.growth * 0.4;
+  }
+  return rows;
+}
+
+/** 生成 6 期定期报告（3 季报 / 中报 / 一季报 / 上年年报 …），新 → 旧。 */
+function buildRiskPeriods(seed: RiskStockSeed, annual: RiskFinRow[]): RiskFinRow[] {
+  const ratio = seed.periodRatio ?? 0.75;
+  const latest = annual[0];
+  const base = latest.revenue ?? 0;
+  const baseNp = latest.netProfit ?? 0;
+  const slots: Array<{ date: string; type: string; name: string; factor: number }> = [
+    { date: "2026-09-30", type: "三季报", name: "2026三季报", factor: ratio },
+    { date: "2026-06-30", type: "中报", name: "2026中报", factor: ratio * 0.66 },
+    { date: "2026-03-31", type: "一季报", name: "2026一季报", factor: ratio * 0.33 },
+    { date: "2025-09-30", type: "三季报", name: "2025三季报", factor: ratio / (1 + seed.growth) },
+    { date: "2025-06-30", type: "中报", name: "2025中报", factor: (ratio * 0.66) / (1 + seed.growth) },
+    { date: "2025-03-31", type: "一季报", name: "2025一季报", factor: (ratio * 0.33) / (1 + seed.growth) },
+  ];
+  const rows = slots.map((slot) =>
+    riskFinRow(
+      slot.date,
+      slot.type,
+      slot.name,
+      {
+        revenue: base * slot.factor,
+        np: baseNp * slot.factor,
+        kcf: baseNp * slot.factor * 0.94,
+        equity: latest.equity ?? 0,
+        bps: latest.bps ?? 0,
+        debt: seed.annual.debt,
+      },
+      { rev: riskRound(seed.growth * 100, 2), np: riskRound(seed.growth * 100, 2) },
+    ),
+  );
+  return rows;
+}
+
+export function buildRiskUniverse(): RiskUniverse {
+  const items: RiskUniverseItem[] = RISK_UNIVERSE_SEEDS.map(([code, name, market]) => ({ code, name, market }));
+  return {
+    items,
+    reportDate: "2026-09-30",
+    source: "network",
+    fetchedAt: Math.floor(Date.now() / 1000),
+    warning: null,
+  };
+}
+
+export function buildRiskStock(code: string): RiskStockData {
+  const seed = riskStockSeedOf(code);
+  const annual = buildRiskAnnual(seed);
+  const periods = buildRiskPeriods(seed, annual);
+  const appoint: RiskAppointRow[] = seed.appoint ?? [
+    {
+      reportDate: "2026-12-31",
+      reportType: "4",
+      reportName: "2026年 年报",
+      appointDate: "2027-04-25",
+      publishDate: "",
+    },
+    {
+      reportDate: "2026-09-30",
+      reportType: "3",
+      reportName: "2026年 三季报",
+      appointDate: "2026-10-26",
+      publishDate: "2026-10-26",
+    },
+  ];
+  return {
+    code: seed.code,
+    name: seed.name,
+    market: seed.market,
+    annual,
+    periods,
+    forecast: seed.forecast ? [seed.forecast] : [],
+    appoint,
+    announcements: seed.announcements,
+    source: "network",
+    fetchedAt: Math.floor(Date.now() / 1000),
+    warnings: [],
+  };
+}
+
+export function buildRiskProbe(): RiskProbe[] {
+  return [
+    { name: "财务报表", ok: true, ms: 268, note: "RPT_F10_FINANCE_MAINFINADATA" },
+    { name: "披露日历", ok: true, ms: 191, note: "RPT_PUBLIC_BS_APPOIN" },
+    { name: "公司公告", ok: true, ms: 312, note: "np-anotice-stock" },
+  ];
+}

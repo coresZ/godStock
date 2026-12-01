@@ -2,7 +2,7 @@ import "./styles.css";
 import { api } from "./lib/api";
 import { closeDropdown, initDropdowns } from "./lib/dropdown";
 import { availableDates, filterStocks, findStock, neighbors, parseHash, state } from "./lib/state";
-import type { ChartPrefs, ChartSelection, KlineCandle, OtherTab, Period, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, ViewName, WatchStock } from "./lib/types";
+import type { ChartPrefs, ChartSelection, KlineCandle, OtherModule, OtherTab, Period, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, ViewName, WatchStock } from "./lib/types";
 import { esc, fmtBytes, fmtClock, fmtMoney, fmtPct, fmtPrice, fmtShortDate, icon, pctToneClass, relTime, tierName, weekdayFromYmd } from "./lib/ui";
 import { KLineChart } from "./chart";
 import { TimeShareChart } from "./timeshare";
@@ -11,6 +11,7 @@ import { renderIndices, renderRail, renderTitlebar, syncLabel } from "./views/co
 import { renderLadder } from "./views/ladder";
 import { renderOther, sortedLhbBoard, updateOtherStage } from "./views/other";
 import { renderPool, updatePoolStage, updatePoolTable } from "./views/pool";
+import { riskSuggest } from "./lib/risk";
 import { renderStrategy, renderStrategyStage, updateStrategyStage } from "./views/strategy";
 import { renderTimeline, timelineExportStocks, timelineExportText } from "./views/timeline";
 import { templateCsv } from "./lib/export";
@@ -128,7 +129,10 @@ async function start(): Promise<void> {
   const route = parseHash();
   state.view = route.view;
   state.returnView = route.view === "chart" ? "ladder" : route.view;
-  if (route.code) {
+  if (route.view === "other" && route.code) {
+    // `#/other/risk` 这类深链接：第二段是模块名，不是股票代码。
+    state.otherModule = route.code as OtherModule;
+  } else if (route.view === "chart" && route.code) {
     if (route.code.startsWith("IDX-")) {
       const secid = route.code.slice(4);
       state.chartStock = { code: secid, name: "", market: "", kind: "index", secid };
@@ -254,6 +258,9 @@ function syncHash(): void {
   let suffix = "";
   if (state.view === "chart" && state.chartStock) {
     suffix = state.chartStock.kind === "index" ? `/IDX-${state.chartStock.secid || state.chartStock.code}` : `/${state.chartStock.code}`;
+  } else if (state.view === "other" && state.otherModule !== "lhb") {
+    // 模块名进 hash，分享 / 收藏能直达；游资动态是默认模块，不必带后缀。
+    suffix = `/${state.otherModule}`;
   }
   const hash = `#/${state.view}${suffix}`;
   if (window.location.hash !== hash) history.replaceState(null, "", hash);
@@ -576,6 +583,10 @@ function syncLhbSelection(): void {
 /** 进入「其他」页 / 换日后拉取龙虎榜；force 时清空并重新请求。 */
 async function ensureOther(force = false): Promise<void> {
   if (!onOtherView() || !state.date) return;
+  if (state.otherModule === "risk") {
+    await ensureRisk(force);
+    return;
+  }
   if (state.otherModule === "iwc") {
     await ensureIwc();
     return;
@@ -724,6 +735,189 @@ function selectLhbStock(code: string): void {
   updateOtherStage();
   void loadLhbDetail(code);
 }
+
+/* ————————————————— other · 风险雷达（ST 风险预警） ————————————————— */
+
+/** 全市场名单的前端 TTL，与 Rust 侧 12 小时对齐；过期才重拉，避免每次进模块都打接口。 */
+const RISK_UNIVERSE_TTL = 12 * 60 * 60;
+
+let riskUniverseBusy = false;
+let riskQueryToken = 0;
+let riskSuggestSeq = 0;
+
+function riskUniverseStale(): boolean {
+  if (!state.riskUniverse.length || !state.riskUniverseAt) return true;
+  return Date.now() / 1000 - state.riskUniverseAt > RISK_UNIVERSE_TTL;
+}
+
+/** 风险雷达的所有刷新都落在「其他」页的 stage 上，复用 updateOtherStage 的滚动保留。 */
+function refreshRiskStage(): void {
+  if (onOtherView()) updateOtherStage();
+}
+
+/** 全市场名单：搜索联想 + 风险警示股名单。失败只记一条可重试提示，不阻塞按代码查询。 */
+async function ensureRiskUniverse(force = false): Promise<void> {
+  if (riskUniverseBusy) return;
+  if (!force && !riskUniverseStale()) return;
+  riskUniverseBusy = true;
+  state.riskUniverseLoading = true;
+  state.riskUniverseError = null;
+  if (force) {
+    state.riskUniverse = [];
+    state.riskUniverseAt = 0;
+  }
+  refreshRiskStage();
+  try {
+    const universe = await api.riskUniverse(force);
+    state.riskUniverse = universe.items;
+    state.riskUniverseAt = universe.fetchedAt;
+    state.riskUniverseError = universe.warning;
+  } catch (e) {
+    state.riskUniverseError = messageFrom(e, "全市场名单加载失败，仍可直接按 6 位代码查询");
+  } finally {
+    riskUniverseBusy = false;
+    state.riskUniverseLoading = false;
+    refreshRiskStage();
+  }
+}
+
+/** 进入模块：拉名单；有上次结果就复用，不重复查询。换日时只重查当前票，名单按自己的 12 小时 TTL。 */
+async function ensureRisk(force = false): Promise<void> {
+  if (!onOtherView()) return;
+  await ensureRiskUniverse();
+  if (force && state.riskCode) await runRiskQuery(state.riskCode, true);
+}
+
+/** 把输入解析成 6 位代码：优先取串里的 6 位数字，否则用联想列表兜底。 */
+function riskResolveCode(input: string): { code: string; name: string } | null {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  const digits = raw.match(/\d{6}/);
+  if (digits) return { code: digits[0], name: "" };
+  const hit = riskSuggest(state.riskUniverse, raw)[0];
+  return hit ? { code: hit.code, name: hit.name } : null;
+}
+
+/** 查询一只票；token 丢弃过期响应，避免快速连点时旧结果覆盖新结果。 */
+async function runRiskQuery(input: string, force = false): Promise<void> {
+  const resolved = riskResolveCode(input);
+  if (!resolved) {
+    const raw = String(input || "").trim();
+    state.riskData = null;
+    state.riskCode = "";
+    state.riskError = raw
+      ? `没有找到「${raw}」。请输入 6 位股票代码，或从联想列表里选一只。`
+      : null;
+    refreshRiskStage();
+    return;
+  }
+  const token = ++riskQueryToken;
+  state.riskLoading = true;
+  state.riskError = null;
+  state.riskCode = resolved.code;
+  if (force) state.riskData = null;
+  refreshRiskStage();
+  try {
+    const data = await api.riskStock(resolved.code, force);
+    if (token !== riskQueryToken) return;
+    state.riskData = data;
+    state.riskCode = data.code;
+    state.riskQuery = `${data.code} ${data.name}`.trim();
+    if (data.warnings.length) toast(data.warnings[0], "error");
+    closeRiskSuggest();
+  } catch (e) {
+    if (token !== riskQueryToken) return;
+    state.riskData = null;
+    state.riskError = messageFrom(e, "风险数据加载失败，可稍后重试");
+  } finally {
+    if (token === riskQueryToken) {
+      state.riskLoading = false;
+      refreshRiskStage();
+    }
+  }
+}
+
+/* —— 联想浮层：数据全在内存里筛，不需要防抖节流 —— */
+
+function closeRiskSuggest(): void {
+  const box = document.getElementById("rk-sugg");
+  if (!box) return;
+  box.classList.remove("is-on");
+  box.innerHTML = "";
+}
+
+function updateRiskSuggest(): void {
+  const box = document.getElementById("rk-sugg");
+  if (!box) return;
+  const seq = ++riskSuggestSeq;
+  const keyword = state.riskQuery.trim();
+  if (!keyword) {
+    closeRiskSuggest();
+    return;
+  }
+  const list = riskSuggest(state.riskUniverse, keyword);
+  if (seq !== riskSuggestSeq) return;
+  if (!list.length) {
+    box.innerHTML = `<div class="rk-sugg-empty">${
+      state.riskUniverseLoading ? "名单加载中…" : "无匹配，可直接回车按 6 位代码查询"
+    }</div>`;
+    box.classList.add("is-on");
+    return;
+  }
+  box.innerHTML = list
+    .map(
+      (item) =>
+        `<button type="button" class="rk-sugg-item" data-risk-code="${esc(item.code)}" data-risk-name="${esc(item.name)}"><b class="rk-sugg-name">${esc(item.name)}</b><span class="rk-sugg-code rk-num">${esc(item.code)}</span><i class="rk-sugg-market">${esc(item.market)}</i></button>`,
+    )
+    .join("");
+  box.classList.add("is-on");
+}
+
+function moveRiskSuggest(step: number): void {
+  const box = document.getElementById("rk-sugg");
+  if (!box || !box.classList.contains("is-on")) return;
+  const items = Array.from(box.querySelectorAll<HTMLElement>(".rk-sugg-item"));
+  if (!items.length) return;
+  const current = items.findIndex((item) => item.classList.contains("is-active"));
+  const next = current < 0 ? (step > 0 ? 0 : items.length - 1) : (current + step + items.length) % items.length;
+  items.forEach((item, index) => item.classList.toggle("is-active", index === next));
+}
+
+function activeRiskSuggestCode(): string {
+  const box = document.getElementById("rk-sugg");
+  const active = box?.querySelector<HTMLElement>(".rk-sugg-item.is-active");
+  return active?.dataset.riskCode ?? "";
+}
+
+/** 数据源自检：三路各测一次，结果写进 state 由视图渲染。 */
+async function runRiskProbe(): Promise<void> {
+  if (state.riskProbing) return;
+  state.riskProbing = true;
+  refreshRiskStage();
+  try {
+    const probes = await api.riskProbe();
+    state.riskProbe = probes;
+    const bad = probes.filter((item) => !item.ok);
+    toast(
+      bad.length ? `部分数据源异常：${bad.map((item) => item.name).join(" / ")}` : "数据源正常，三路接口均可用",
+      bad.length ? "error" : "",
+    );
+  } catch (e) {
+    state.riskProbe = [];
+    toast(messageFrom(e, "数据源自检失败"), "error");
+  } finally {
+    state.riskProbing = false;
+    refreshRiskStage();
+  }
+}
+
+/** 切换左列「风险警示股名单 / 判定规则说明」。 */
+function selectRiskPane(pane: "list" | "help"): void {
+  if (state.riskPane === pane) return;
+  state.riskPane = pane;
+  refreshRiskStage();
+}
+
 
 /* ————————————————— other · 同花顺自选 ————————————————— */
 
@@ -1592,6 +1786,24 @@ function handleInput(e: Event): void {
   if (target.matches("[data-pool-search]")) {
     state.poolQuery = (target as HTMLInputElement).value;
     poolSearchDebounced();
+    return;
+  }
+  if (target.id === "rk-q" || target.matches("[data-risk-input]")) {
+    state.riskQuery = (target as HTMLInputElement).value;
+    updateRiskSuggest();
+    return;
+  }
+  if (target.id === "rk-filter" || target.matches("[data-risk-filter]")) {
+    // 过滤只重画左列名单，但整段 stage 会重建：重渲染后把焦点与光标还回去。
+    const input = target as HTMLInputElement;
+    const caret = input.selectionStart;
+    state.riskFilter = input.value;
+    updateOtherStage();
+    const next = document.getElementById("rk-filter") as HTMLInputElement | null;
+    if (next) {
+      next.focus();
+      if (caret !== null) next.setSelectionRange(caret, caret);
+    }
   }
 }
 
@@ -1758,15 +1970,51 @@ function handleClick(e: MouseEvent): void {
   }
   const otherModule = target.closest<HTMLElement>("[data-other-module]");
   if (otherModule) {
-    const module = otherModule.dataset.otherModule as "lhb" | "iwc" | undefined;
+    const module = otherModule.dataset.otherModule as "lhb" | "iwc" | "risk" | undefined;
     if (module && module !== state.otherModule) {
       state.otherModule = module;
+      syncHash();
       updateOtherStage();
       if (module === "iwc") void ensureIwc();
+      else if (module === "risk") void ensureRisk();
       else void ensureOther();
     }
     return;
   }
+  /* ——— 其他 · 风险雷达 ——— */
+  if (target.closest("[data-risk-query]")) {
+    void runRiskQuery(state.riskQuery);
+    return;
+  }
+  const riskCodeBtn = target.closest<HTMLElement>("[data-risk-code]");
+  if (riskCodeBtn) {
+    const code = riskCodeBtn.dataset.riskCode || "";
+    state.riskQuery = code;
+    void runRiskQuery(code);
+    return;
+  }
+  const riskPaneBtn = target.closest<HTMLElement>("[data-risk-pane]");
+  if (riskPaneBtn) {
+    selectRiskPane(riskPaneBtn.dataset.riskPane === "help" ? "help" : "list");
+    return;
+  }
+  if (target.closest("[data-risk-probe]")) {
+    void runRiskProbe();
+    return;
+  }
+  if (target.closest("[data-risk-refresh]")) {
+    if (state.riskCode) void runRiskQuery(state.riskCode, true);
+    return;
+  }
+  if (target.closest("[data-risk-retry]")) {
+    if (state.riskCode) void runRiskQuery(state.riskCode, true);
+    return;
+  }
+  if (target.closest("[data-risk-retry-uni]")) {
+    void ensureRiskUniverse(true);
+    return;
+  }
+  if (!target.closest(".rk-search")) closeRiskSuggest();
   if (target.closest("[data-iwc-login]")) {
     void openIwcLogin();
     return;
@@ -2133,6 +2381,28 @@ function handleClick(e: MouseEvent): void {
 
 function handleKeydown(e: KeyboardEvent): void {
   const target = e.target as HTMLElement;
+  if (target.id === "rk-q" || target.matches("[data-risk-input]")) {
+    if (e.key === "Escape") {
+      closeRiskSuggest();
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveRiskSuggest(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const picked = activeRiskSuggestCode();
+      if (picked) {
+        state.riskQuery = picked;
+        void runRiskQuery(picked);
+      } else {
+        void runRiskQuery(state.riskQuery);
+      }
+      return;
+    }
+  }
   if (e.key === "Escape") {
     const openMenu = document.querySelector<HTMLElement>(".period-more.is-open");
     if (openMenu) {
@@ -3267,7 +3537,7 @@ function openSettings(): void {
         <div class="setting-section">
           <div class="setting-label">关于</div>
           <div class="about-text">
-            天梯 · A股涨停复盘　<b>v1.6.1</b><br />
+            天梯 · A股涨停复盘　<b>v1.7.0</b><br />
             涨停与板块数据来自同花顺公开接口，K线来自东方财富公开接口。<br />
             所有数据仅用于学习复盘，不构成投资建议。快捷键：<b>Ctrl K</b> 搜索，<b>← →</b> 切换交易日，<b>Esc</b> 关闭浮层。
           </div>
