@@ -328,7 +328,10 @@ pub fn init(path: &Path) -> Result<()> {
             code TEXT PRIMARY KEY,
             name TEXT NOT NULL DEFAULT '',
             market TEXT NOT NULL DEFAULT '',
-            seq INTEGER NOT NULL DEFAULT 0
+            seq INTEGER NOT NULL DEFAULT 0,
+            revenue REAL,
+            net_profit REAL,
+            bps REAL
         );
         CREATE TABLE IF NOT EXISTS risk_universe_meta (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -398,6 +401,16 @@ fn migrate(conn: &Connection) -> Result<()> {
     }
     if !has_column(conn, "day_snapshot", "limit_down") {
         conn.execute("ALTER TABLE day_snapshot ADD COLUMN limit_down INTEGER NOT NULL DEFAULT 0", [])?;
+    }
+    // risk_universe 的 3 个财务列：老库没有 → 幂等补列；旧缓存没有财务字段，清掉让
+    // 下一次 universe() 重新拉。
+    if !has_column(conn, "risk_universe", "revenue") {
+        conn.execute("ALTER TABLE risk_universe ADD COLUMN revenue REAL", [])?;
+        conn.execute("ALTER TABLE risk_universe ADD COLUMN net_profit REAL", [])?;
+        conn.execute("ALTER TABLE risk_universe ADD COLUMN bps REAL", [])?;
+        // 旧缓存没有财务字段，清掉让下一次 universe() 重新拉
+        conn.execute("DELETE FROM risk_universe", [])?;
+        conn.execute("DELETE FROM risk_universe_meta", [])?;
     }
     Ok(())
 }
@@ -2072,11 +2085,15 @@ pub fn fill_stock_names(conn: &Connection, rows: &[(String, String, String)]) ->
 
 /* ————————————————— risk（「其他 · 风险雷达」全市场名单缓存） ————————————————— */
 
-/// `risk_universe` 的一行：代码 / 简称 / 东财板块名（哪些算「风险警示板」由前端判定）。
+/// `risk_universe` 的一行：代码 / 简称 / 东财板块名（哪些算「风险警示板」由前端判定）
+/// + 最新报告期营业总收入 / 归母净利润 / 每股净资产（关注名单用）。
 pub struct RiskUniverseRow {
     pub code: String,
     pub name: String,
     pub market: String,
+    pub revenue: Option<f64>,
+    pub net_profit: Option<f64>,
+    pub bps: Option<f64>,
 }
 
 /// `risk_universe_meta` 的一行：名单所属报告期、抓取时间与上一次的警告文案。
@@ -2098,10 +2115,18 @@ pub fn save_risk_universe(
     tx.execute("DELETE FROM risk_universe", [])?;
     {
         let mut stmt = tx.prepare(
-            "INSERT OR REPLACE INTO risk_universe(code,name,market,seq) VALUES (?1,?2,?3,?4)",
+            "INSERT OR REPLACE INTO risk_universe(code,name,market,seq,revenue,net_profit,bps) VALUES (?1,?2,?3,?4,?5,?6,?7)",
         )?;
         for (seq, row) in rows.iter().enumerate() {
-            stmt.execute(params![row.code, row.name, row.market, seq as i64])?;
+            stmt.execute(params![
+                row.code,
+                row.name,
+                row.market,
+                seq as i64,
+                row.revenue,
+                row.net_profit,
+                row.bps
+            ])?;
         }
     }
     tx.execute(
@@ -2136,12 +2161,17 @@ pub fn load_risk_universe_meta(conn: &Connection) -> Result<Option<RiskUniverseM
 
 /// 按写入顺序读回整份名单（`RiskUniverse.items` 的顺序 = 代码升序）。
 pub fn load_risk_universe(conn: &Connection) -> Result<Vec<RiskUniverseRow>> {
-    let mut stmt = conn.prepare("SELECT code,name,market FROM risk_universe ORDER BY seq ASC, code ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT code,name,market,revenue,net_profit,bps FROM risk_universe ORDER BY seq ASC, code ASC",
+    )?;
     let iter = stmt.query_map([], |r| {
         Ok(RiskUniverseRow {
             code: r.get(0)?,
             name: r.get(1)?,
             market: r.get(2)?,
+            revenue: r.get(3)?,
+            net_profit: r.get(4)?,
+            bps: r.get(5)?,
         })
     })?;
     let mut rows = Vec::new();
@@ -2357,6 +2387,73 @@ mod tests {
         assert_eq!(name, "宁德时代");
         assert_eq!(updated_at, 0);
         assert_eq!(market, "0");
+
+        drop(conn);
+        let _ = fs::remove_file(&path);
+    }
+
+    /// `risk_universe` 的 3 个财务列：老库升级幂等补列 + 清掉无财务字段的旧缓存；
+    /// 补列后可正常写入并读回（含 NULL）。
+    #[test]
+    fn risk_universe_fin_columns_migrate_and_round_trip() {
+        let path = temp_db("risk-universe-migrate");
+        // 模拟老版本：risk_universe 只有 4 列，且有一条旧缓存（没有财务字段）。
+        {
+            let conn = connect(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE risk_universe (code TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', market TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE risk_universe_meta (id INTEGER PRIMARY KEY CHECK (id = 1), report_date TEXT NOT NULL DEFAULT '', fetched_at INTEGER NOT NULL DEFAULT 0, warning TEXT NOT NULL DEFAULT '');
+                 INSERT INTO risk_universe(code,name,market,seq) VALUES ('600519','贵州茅台','上交所主板',0);
+                 INSERT INTO risk_universe_meta(id,report_date,fetched_at,warning) VALUES (1,'2025-09-30',1,'');",
+            )
+            .unwrap();
+        }
+        init(&path).unwrap();
+        let conn = connect(&path).unwrap();
+        assert!(has_column(&conn, "risk_universe", "revenue"));
+        assert!(has_column(&conn, "risk_universe", "net_profit"));
+        assert!(has_column(&conn, "risk_universe", "bps"));
+        // 旧缓存（没有财务字段）被清掉，交给下一次 universe() 重新拉。
+        assert!(load_risk_universe(&conn).unwrap().is_empty());
+        assert!(load_risk_universe_meta(&conn).unwrap().is_none());
+        drop(conn);
+
+        // 再次 init 幂等，不重复 ALTER。
+        init(&path).unwrap();
+        let conn = connect(&path).unwrap();
+        let meta = RiskUniverseMeta {
+            report_date: "2025-12-31".into(),
+            fetched_at: 2,
+            warning: None,
+        };
+        let rows = vec![
+            RiskUniverseRow {
+                code: "600519".into(),
+                name: "贵州茅台".into(),
+                market: "上交所主板".into(),
+                revenue: Some(1.2e9),
+                net_profit: Some(6.0e8),
+                bps: Some(200.5),
+            },
+            RiskUniverseRow {
+                code: "000001".into(),
+                name: "平安银行".into(),
+                market: "深交所主板".into(),
+                revenue: None,
+                net_profit: None,
+                bps: None,
+            },
+        ];
+        save_risk_universe(&conn, &meta, &rows).unwrap();
+        let got = load_risk_universe(&conn).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].code, "600519");
+        assert_eq!(got[0].revenue, Some(1.2e9));
+        assert_eq!(got[0].net_profit, Some(6.0e8));
+        assert_eq!(got[0].bps, Some(200.5));
+        assert_eq!(got[1].revenue, None);
+        assert_eq!(got[1].net_profit, None);
+        assert_eq!(got[1].bps, None);
 
         drop(conn);
         let _ = fs::remove_file(&path);

@@ -546,12 +546,18 @@ export interface IwcSnapshot {
 
 export type RiskSource = "network" | "cache";
 
-/** 全市场股票池条目：既做搜索联想，也用来筛「风险警示股名单」。 */
+/** 全市场股票池条目：既做搜索联想，也用来筛「风险警示股名单」与「关注名单」。 */
 export interface RiskUniverseItem {
   code: string;
   name: string;
   /** 东财板块名，如「沪市主板」「风险警示板」；取不到为空串 */
   market: string;
+  /** 最新报告期（`RiskUniverse.reportDate`）营业总收入（元） */
+  revenue: number | null;
+  /** 最新报告期归母净利润（元） */
+  netProfit: number | null;
+  /** 最新报告期每股净资产（元），为负 = 归母净资产为负 */
+  bps: number | null;
 }
 
 /** 全市场名单；items 已按代码去重升序。 */

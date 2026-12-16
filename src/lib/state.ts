@@ -144,8 +144,10 @@ export interface AppState {
   /** 板块内成分股排序：默认 / 涨幅高→低 / 低→高 */
   iwcSort: "default" | "pctDesc" | "pctAsc";
   /* ——— 其他 · 风险雷达（ST 风险预警） ——— */
-  /** 全市场股票池：搜索联想 + 风险警示股名单，只做进程内缓存 */
+  /** 全市场股票池：搜索联想 + 风险警示股名单 + 关注名单，只做进程内缓存 */
   riskUniverse: RiskUniverseItem[];
+  /** 名单所属报告期 YYYY-MM-DD（「关注名单」的年化口径要用） */
+  riskUniverseReportDate: string;
   /** 名单抓取时间（unix 秒），0 表示尚未拉取 */
   riskUniverseAt: number;
   riskUniverseLoading: boolean;
@@ -159,8 +161,8 @@ export interface AppState {
   riskCode: string;
   riskLoading: boolean;
   riskError: string | null;
-  /** 左列：风险警示股名单 / 判定规则说明 */
-  riskPane: "list" | "help";
+  /** 左列：风险警示股名单 / 关注名单 / 判定规则说明 */
+  riskPane: "list" | "watch" | "help";
   /** 名单过滤词 */
   riskFilter: string;
   /** 数据源自检结果，null 表示没自检过 */
@@ -328,6 +330,7 @@ export const state: AppState = {
   iwcQuoteAt: 0,
   iwcSort: "default",
   riskUniverse: [],
+  riskUniverseReportDate: "",
   riskUniverseAt: 0,
   riskUniverseLoading: false,
   riskUniverseError: null,

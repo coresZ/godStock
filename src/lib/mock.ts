@@ -670,7 +670,33 @@ const RISK_UNIVERSE_SEEDS: Array<[string, string, string]> = [
   ["688111", "金山办公", "上交所科创板"],
   ["920001", "华维设计", "北京证券交易所"],
   ["920118", "太湖远大", "北京证券交易所"],
+  /* 关注名单样例：未戴帽，但最新报告期财务数据已触及 / 接近财务类退市红线 */
+  ["603666", "亿嘉和", "上交所主板"],
+  ["002059", "云南旅游", "深交所主板"],
+  ["688382", "益方生物", "上交所科创板"],
+  ["688207", "格灵深瞳", "上交所科创板"],
+  ["000503", "国新健康", "深交所主板"],
+  ["003005", "竞业达", "深交所主板"],
+  ["603516", "淳中科技", "上交所主板"],
+  ["300497", "富祥药业", "深交所创业板"],
+  ["002681", "奋达科技", "深交所主板"],
 ];
+
+/**
+ * 「关注名单」样例的财务快照（最新报告期 2026-09-30，按 Q3 口径 ×4/3 年化）：
+ * [营业总收入, 归母净利润, 每股净资产]（元）。未列出的股票按健康公司默认值补齐。
+ */
+const RISK_UNIVERSE_METRICS: Record<string, [number, number, number]> = {
+  "603666": [132_000_000, -217_000_000, 3.1],
+  "002059": [116_000_000, -189_000_000, 1.2],
+  "688382": [65_000_000, -244_000_000, 4.0],
+  "688207": [69_000_000, -167_000_000, 6.0],
+  "000503": [166_000_000, -143_000_000, 1.5],
+  "003005": [180_000_000, -137_000_000, 5.0],
+  "603516": [240_000_000, -85_000_000, 4.2],
+  "300497": [90_000_000, -30_000_000, 2.2],
+  "002681": [420_000_000, -100_000_000, -1.2],
+};
 
 /** 单只票的原料种子；`riskStockSeedOf` 对未收录的代码会合成一份健康财报。 */
 interface RiskStockSeed {
@@ -958,7 +984,17 @@ function buildRiskPeriods(seed: RiskStockSeed, annual: RiskFinRow[]): RiskFinRow
 }
 
 export function buildRiskUniverse(): RiskUniverse {
-  const items: RiskUniverseItem[] = RISK_UNIVERSE_SEEDS.map(([code, name, market]) => ({ code, name, market }));
+  const items: RiskUniverseItem[] = RISK_UNIVERSE_SEEDS.map(([code, name, market]) => {
+    const metric = RISK_UNIVERSE_METRICS[code];
+    return {
+      code,
+      name,
+      market,
+      revenue: metric ? metric[0] : 3_000_000_000,
+      netProfit: metric ? metric[1] : 300_000_000,
+      bps: metric ? metric[2] : 5,
+    };
+  });
   return {
     items,
     reportDate: "2026-09-30",

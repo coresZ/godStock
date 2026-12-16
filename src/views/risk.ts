@@ -10,8 +10,9 @@ import {
   riskRevenueChartSVG,
   riskSplitData,
   riskWarningStocks,
+  riskWatchStocks,
 } from "../lib/risk";
-import type { RiskAnnHit, RiskEval, RiskEval30, RiskItemSev, RiskLevel } from "../lib/risk";
+import type { RiskAnnHit, RiskEval, RiskEval30, RiskItemSev, RiskLevel, RiskWatchStock } from "../lib/risk";
 import { esc, fmtMoney, fmtPct, icon, relTime } from "../lib/ui";
 
 /* ————————————————— 常量 ————————————————— */
@@ -23,9 +24,10 @@ const EXAMPLES: Array<{ code: string; name: string }> = [
   { code: "300750", name: "宁德时代" },
 ];
 
-/** 左列两种视图：风险警示股名单 / 判定口径说明。 */
-const PANES: Array<{ key: "list" | "help"; label: string; hint: string }> = [
-  { key: "list", label: "名单", hint: "全市场风险警示股名单，点一行直接查询" },
+/** 左列三档视图：风险警示股名单 / 关注名单 / 判定口径说明。 */
+const PANES: Array<{ key: "list" | "watch" | "help"; label: string; hint: string }> = [
+  { key: "list", label: "风险警示", hint: "全市场风险警示股名单（已戴帽），点一行直接查询" },
+  { key: "watch", label: "关注", hint: "未戴帽，但财务指标已触及 / 接近财务类退市红线" },
   { key: "help", label: "规则", hint: "ST 判定口径、营收红线与评分说明" },
 ];
 
@@ -145,6 +147,7 @@ export function updateRiskStage(): void {
 function renderBar(): string {
   const universe = state.riskUniverse;
   const warnRows = riskWarningStocks(universe);
+  const watchCount = riskWatchStocks(universe, state.riskUniverseReportDate).length;
   const at = state.riskUniverseAt;
   const loaded = universe.length > 0;
   const busy = state.riskUniverseLoading;
@@ -164,6 +167,7 @@ function renderBar(): string {
     </div>
     <div class="oh-metrics">
       ${metric("风险警示股", listValue, loaded ? "只" : "", loaded ? `名单里共 ${warnRows.length} 只风险警示股，全市场 ${universe.length} 只` : "全市场名单尚未就绪", !loaded)}
+      ${metric("关注名单", loaded ? String(watchCount) : busy ? "读取中" : "—", loaded ? "只" : "", "未戴帽、但财务指标已触及 / 接近红线的关注名单", !loaded)}
       ${metric("名单更新", at ? relTime(at) : busy ? "读取中" : "—", "", "风险警示股名单的拉取时间，本地 TTL 12 小时", !at)}
     </div>
     <div class="oh-bar-actions">
@@ -227,9 +231,11 @@ function renderWorkbench(): string {
 
 function renderListColumn(): string {
   const help = state.riskPane === "help";
+  const body =
+    state.riskPane === "help" ? renderHelp() : state.riskPane === "watch" ? renderWatchList() : renderWarnList();
   return `<div class="oh-col oh-list-col rk-list-col">
     ${renderListHead(help)}
-    <div class="oh-list-body">${help ? renderHelp() : renderWarnList()}</div>
+    <div class="oh-list-body">${body}</div>
   </div>`;
 }
 
@@ -295,6 +301,55 @@ function renderWarnItem(row: RiskUniverseItem): string {
   </button>`;
 }
 
+function renderWatchList(): string {
+  const universe = state.riskUniverse;
+  if (!universe.length) {
+    if (state.riskUniverseLoading) return renderListSkeleton();
+    if (state.riskUniverseError) {
+      return `<div class="oh-empty is-error">
+        <b>关注名单未加载</b>
+        <span>${esc(state.riskUniverseError)}</span>
+        <button class="chip" data-risk-retry-uni>${icon("refresh", 12)}<span>重试</span></button>
+      </div>`;
+    }
+    return `<div class="oh-empty">
+      <b>关注名单尚未拉取</b>
+      <span>关注名单需要先拉取一次全市场股票池（本地缓存 12 小时）。也可以直接在上方搜索代码查单只票。</span>
+      <button class="chip" data-risk-retry-uni>${icon("refresh", 12)}<span>拉取名单</span></button>
+    </div>`;
+  }
+  const rows = riskWatchStocks(state.riskUniverse, state.riskUniverseReportDate);
+  const keyword = state.riskFilter.trim();
+  const kw = keyword.toUpperCase();
+  const matched = kw ? rows.filter((row) => row.code.includes(keyword) || row.name.toUpperCase().includes(kw)) : rows;
+  if (!matched.length) {
+    return `<div class="oh-empty">
+      <b>没有匹配的关注股</b>
+      <span>过滤词「${esc(keyword)}」没有命中关注名单里的 ${rows.length} 只股票，换个名称片段或代码再试。</span>
+    </div>`;
+  }
+  const period = state.riskUniverseReportDate
+    ? `按 ${esc(state.riskUniverseReportDate)} 报告期年化推算`
+    : "按最新报告期年化推算";
+  const note = `<div class="rk-list-note">未戴帽 · ${period} —— 净利润为负且年化营收低于红线 / 每股净资产为负 / 亏损且年化营收低于红线 1.25 倍。仅为财务数据的机械推算，不是交易所名单。</div>`;
+  return `${note}${matched.map(renderWatchItem).join("")}`;
+}
+
+function renderWatchItem(row: RiskWatchStock): string {
+  const active = row.code === state.riskCode ? " is-active" : "";
+  const tags = row.reasons
+    .map((reason) => `<i class="rk-wtag ${reason === "接近红线" ? "is-mid" : "is-sev"}">${esc(reason)}</i>`)
+    .join("");
+  return `<button class="oh-row rk-item${active}" data-risk-code="${esc(row.code)}" title="查询 ${esc(row.name)} 的 ST 风险">
+    <span class="oh-row-main">
+      <span class="oh-row-name">${esc(row.name)}</span>
+      <span class="oh-row-sub"><span class="oh-code">${esc(row.code)}</span>${row.market ? ` · ${esc(row.market)}` : ""}</span>
+    </span>
+    <span class="rk-wtags">${tags}</span>
+    <span class="oh-row-num">${icon("chevronRight", 13)}</span>
+  </button>`;
+}
+
 function renderListSkeleton(): string {
   const row = `<div class="oh-sk-row"><span class="sk sk-metric"></span><span class="sk sk-index"></span></div>`;
   return row.repeat(9);
@@ -329,6 +384,10 @@ function renderHelp(): string {
         <li>信息披露或规范运作存在重大缺陷，被交易所认定</li>
         <li>生产经营活动受严重影响、主要银行账号被冻结等情形</li>
       </ul>
+    </section>
+    <section class="rk-help-sec">
+      <h4>关注名单怎么来</h4>
+      <p>先从全市场剔除已戴帽的（风险警示板 / 简称 ST），再按最新报告期的财务数据机械筛选：① 归母净利润为负且年化营收低于板块红线（「年化触线」）；② 每股净资产为负（「净资产为负」）；③ 亏损且年化营收低于红线 1.25 倍（「接近红线」）。年化系数：一季报 ×4、中报 ×2、三季报 ×4/3、年报 ×1。名单只是公开财务数据的推算，不是交易所名单。</p>
     </section>
     <section class="rk-help-sec">
       <h4>未来 30 天窗口</h4>
@@ -388,7 +447,7 @@ function renderHero(): string {
   return `<div class="rk-hero">
     ${icon("radar", 34, "rk-hero-mark")}
     <h3 class="rk-hero-title">输入股票代码，看它离 ST 有多远</h3>
-    <p class="rk-hero-desc">查一只票「未来 30 天会不会被 ST」的结论、下一份年报的中期风险评分，以及逐条可核的判定依据、财务走势与公告风险信号。左边常驻全市场风险警示股名单，可以当参照物。</p>
+    <p class="rk-hero-desc">查一只票「未来 30 天会不会被 ST」的结论、下一份年报的中期风险评分，以及逐条可核的判定依据、财务走势与公告风险信号。左边常驻全市场风险警示股名单与关注名单，可以当参照物。</p>
     <div class="rk-hero-chips">${examples}</div>
     <p class="rk-hero-note">结论来自公开财务数据与公告关键词的推断，不是交易所的认定结果。</p>
   </div>`;

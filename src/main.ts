@@ -764,12 +764,14 @@ async function ensureRiskUniverse(force = false): Promise<void> {
   state.riskUniverseError = null;
   if (force) {
     state.riskUniverse = [];
+    state.riskUniverseReportDate = "";
     state.riskUniverseAt = 0;
   }
   refreshRiskStage();
   try {
     const universe = await api.riskUniverse(force);
     state.riskUniverse = universe.items;
+    state.riskUniverseReportDate = universe.reportDate;
     state.riskUniverseAt = universe.fetchedAt;
     state.riskUniverseError = universe.warning;
   } catch (e) {
@@ -911,8 +913,8 @@ async function runRiskProbe(): Promise<void> {
   }
 }
 
-/** 切换左列「风险警示股名单 / 判定规则说明」。 */
-function selectRiskPane(pane: "list" | "help"): void {
+/** 切换左列「风险警示股名单 / 关注名单 / 判定规则说明」。 */
+function selectRiskPane(pane: "list" | "watch" | "help"): void {
   if (state.riskPane === pane) return;
   state.riskPane = pane;
   refreshRiskStage();
@@ -1995,7 +1997,8 @@ function handleClick(e: MouseEvent): void {
   }
   const riskPaneBtn = target.closest<HTMLElement>("[data-risk-pane]");
   if (riskPaneBtn) {
-    selectRiskPane(riskPaneBtn.dataset.riskPane === "help" ? "help" : "list");
+    const pane = riskPaneBtn.dataset.riskPane;
+    selectRiskPane(pane === "help" ? "help" : pane === "watch" ? "watch" : "list");
     return;
   }
   if (target.closest("[data-risk-probe]")) {
@@ -3537,7 +3540,7 @@ function openSettings(): void {
         <div class="setting-section">
           <div class="setting-label">关于</div>
           <div class="about-text">
-            天梯 · A股涨停复盘　<b>v1.7.0</b><br />
+            天梯 · A股涨停复盘　<b>v1.7.1</b><br />
             涨停与板块数据来自同花顺公开接口，K线来自东方财富公开接口。<br />
             所有数据仅用于学习复盘，不构成投资建议。快捷键：<b>Ctrl K</b> 搜索，<b>← →</b> 切换交易日，<b>Esc</b> 关闭浮层。
           </div>

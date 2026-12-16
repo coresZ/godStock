@@ -47,7 +47,8 @@ const ANN_BASE: &str = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 const EM_REFERER: &str = "https://data.eastmoney.com/";
 
 /// `sty` 常量（拼错字段名 → `code 9501` 整个请求失败，所以集中管理）。
-const STY_UNIVERSE: &str = "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_MARKET";
+const STY_UNIVERSE: &str =
+    "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_MARKET,TOTAL_OPERATE_INCOME,PARENT_NETPROFIT,BPS";
 const STY_FIN: &str = "SECURITY_NAME_ABBR,REPORT_DATE,REPORT_TYPE,REPORT_DATE_NAME,TOTALOPERATEREVE,PARENTNETPROFIT,KCFJCXSYJLR,TOTAL_EQUITY_PK,BPS,ZCFZL,TOTALOPERATEREVETZ,PARENTNETPROFITTZ,KCFJCXSYJLRTZ,ROEJQ";
 const STY_FORECAST: &str =
     "SECURITY_CODE,SECURITY_NAME_ABBR,NOTICE_DATE,REPORT_DATE,PREDICT_TYPE,PREDICT_CONTENT";
@@ -84,7 +85,7 @@ const RETRY_BACKOFF_MS: [u64; 3] = [500, 1500, 4000];
 
 /* ————————————————— 前端契约（字段与 src/lib/types.ts 一一对应） ————————————————— */
 
-/// 全市场股票池条目：既做搜索联想，也用来筛「风险警示股名单」。
+/// 全市场股票池条目：既做搜索联想，也用来筛「风险警示股名单」与「关注名单」。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RiskUniverseItem {
@@ -92,6 +93,12 @@ pub struct RiskUniverseItem {
     pub name: String,
     /// 东财板块名，如「沪市主板」「深交所风险警示板」；取不到为空串
     pub market: String,
+    /// 最新报告期营业总收入（元）
+    pub revenue: Option<f64>,
+    /// 最新报告期归母净利润（元）
+    pub net_profit: Option<f64>,
+    /// 最新报告期每股净资产（元），为负 = 归母净资产为负
+    pub bps: Option<f64>,
 }
 
 /// 全市场名单。
@@ -310,6 +317,9 @@ pub async fn universe(client: &Client, db_path: &Path, refresh: bool) -> Result<
                         code: row.code,
                         name: row.name,
                         market: row.market,
+                        revenue: row.revenue,
+                        net_profit: row.net_profit,
+                        bps: row.bps,
                     })
                     .collect(),
                 report_date: meta.report_date,
@@ -372,7 +382,7 @@ pub async fn universe(client: &Client, db_path: &Path, refresh: bool) -> Result<
     };
 
     // 落库失败不该让前端拿不到名单：只打日志。缺页时**不落库** —— 半份名单带
-    // 12 小时 TTL 会让用户一整天都看不到完整的风险警示股名单。
+    // 12 小时 TTL 会让用户一整天都看不到完整的风险警示股名单与关注名单。
     if failed_pages > 0 {
         eprintln!("risk universe persist skipped: {failed_pages} page(s) failed");
         return Ok(result);
@@ -384,6 +394,9 @@ pub async fn universe(client: &Client, db_path: &Path, refresh: bool) -> Result<
             code: item.code.clone(),
             name: item.name.clone(),
             market: item.market.clone(),
+            revenue: item.revenue,
+            net_profit: item.net_profit,
+            bps: item.bps,
         })
         .collect();
     let meta = db::RiskUniverseMeta {
@@ -752,6 +765,9 @@ fn parse_universe(rows: &[Value]) -> Vec<RiskUniverseItem> {
                 code,
                 name: text(row, "SECURITY_NAME_ABBR"),
                 market,
+                revenue: number(row, "TOTAL_OPERATE_INCOME"),
+                net_profit: number(row, "PARENT_NETPROFIT"),
+                bps: number(row, "BPS"),
             })
         })
         .collect()
@@ -1122,7 +1138,14 @@ mod tests {
     #[test]
     fn universe_filters_otc_boards() {
         let rows = vec![
-            json!({"SECURITY_CODE": "600519", "SECURITY_NAME_ABBR": "贵州茅台", "TRADE_MARKET": "上交所主板"}),
+            json!({
+                "SECURITY_CODE": "600519",
+                "SECURITY_NAME_ABBR": "贵州茅台",
+                "TRADE_MARKET": "上交所主板",
+                "TOTAL_OPERATE_INCOME": 1.2e9,
+                "PARENT_NETPROFIT": 6.0e8,
+                "BPS": 200.5
+            }),
             json!({"SECURITY_CODE": "830001", "SECURITY_NAME_ABBR": "某某", "TRADE_MARKET": "新三板"}),
             json!({"SECURITY_CODE": "400001", "SECURITY_NAME_ABBR": "某某", "TRADE_MARKET": "老三板"}),
             json!({"SECURITY_CODE": "000010", "SECURITY_NAME_ABBR": "*ST美丽", "TRADE_MARKET": "深交所风险警示板"}),
@@ -1130,6 +1153,13 @@ mod tests {
         let items = parse_universe(&rows);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].code, "600519");
+        // 关注名单用的最新报告期财务字段照常解析；字段缺失 → None。
+        assert_eq!(items[0].revenue, Some(1.2e9));
+        assert_eq!(items[0].net_profit, Some(6.0e8));
+        assert_eq!(items[0].bps, Some(200.5));
+        assert_eq!(items[1].revenue, None);
+        assert_eq!(items[1].net_profit, None);
+        assert_eq!(items[1].bps, None);
         // 风险警示板原样返回：判定在前端做。
         assert_eq!(items[1].market, "深交所风险警示板");
     }

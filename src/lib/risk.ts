@@ -339,6 +339,77 @@ export function riskWarningStocks(universe: RiskUniverseItem[]): RiskUniverseIte
   );
 }
 
+/** 最新报告期 → 年化系数：一季报 ×4，中报 ×2，三季报 ×4/3，年报 ×1。 */
+export function riskAnnualFactor(reportDate: string): number {
+  const m = Number(String(reportDate).slice(5, 7));
+  if (m === 3) return 4;
+  if (m === 6) return 2;
+  if (m === 9) return 4 / 3;
+  return 1;
+}
+
+/** 「关注名单」条目：未戴帽、但最新报告期财务指标已触及 / 接近财务类退市红线。 */
+export interface RiskWatchStock {
+  code: string;
+  name: string;
+  market: string;
+  /** 命中理由短标签，可能多条：`年化触线` / `净资产为负` / `接近红线` */
+  reasons: string[];
+  /** 排序权重（越大越靠前）：3 = 年化触线 / 净资产为负，1 = 接近红线 */
+  severity: number;
+  /** 年化后的营业总收入（元）；null = 缺数据 */
+  annualRevenue: number | null;
+  netProfit: number | null;
+  bps: number | null;
+}
+
+/** 「关注名单」：未戴帽、但最新报告期财务数据已触及 / 接近财务类退市红线的股票（已排好序）。 */
+export function riskWatchStocks(universe: RiskUniverseItem[], reportDate: string): RiskWatchStock[] {
+  const f = riskAnnualFactor(reportDate);
+  const out: RiskWatchStock[] = [];
+  for (const item of universe) {
+    if (riskIsST(item.name).stNow || String(item.market || "").includes("风险警示板")) continue;
+    const limit = riskBoardOf(item.code).limit;
+    const annual = item.revenue === null ? null : item.revenue * f;
+    const reasons: string[] = [];
+    let severity = 0;
+    if (item.bps !== null && item.bps < 0) {
+      reasons.push("净资产为负");
+      severity = Math.max(severity, 3);
+    }
+    if (item.netProfit !== null && item.netProfit < 0 && annual !== null) {
+      if (annual < limit) {
+        reasons.push("年化触线");
+        severity = Math.max(severity, 3);
+      } else if (annual < limit * 1.25) {
+        reasons.push("接近红线");
+        severity = Math.max(severity, 1);
+      }
+    }
+    if (!reasons.length) continue;
+    out.push({
+      code: item.code,
+      name: item.name,
+      market: item.market,
+      reasons,
+      severity,
+      annualRevenue: annual,
+      netProfit: item.netProfit,
+      bps: item.bps,
+    });
+  }
+  out.sort((a, b) => {
+    if (a.severity !== b.severity) return b.severity - a.severity;
+    if (a.netProfit === null && b.netProfit !== null) return 1;
+    if (a.netProfit !== null && b.netProfit === null) return -1;
+    if (a.netProfit !== null && b.netProfit !== null && a.netProfit !== b.netProfit) {
+      return a.netProfit - b.netProfit;
+    }
+    return a.code.localeCompare(b.code);
+  });
+  return out;
+}
+
 /** 名称 / 代码联想：代码优先（含前 6 位模糊），其次简称精确，再次简称包含；返回前 8 条 */
 export function riskSuggest(universe: RiskUniverseItem[], keyword: string): RiskUniverseItem[] {
   const q = String(keyword || "").trim().toUpperCase().replace(/\s+/g, "");

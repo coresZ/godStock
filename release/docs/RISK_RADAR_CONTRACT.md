@@ -478,3 +478,18 @@ export function updateRiskStage(): void;
 | 串行区 | 主代理 | `src/main.ts`、`src/styles.css`、`src/lib/mock.ts`、`src/lib/mockApi.ts`、`docs/DESIGN.md` | — |
 
 **交付条件**：A 必须 `cargo check --manifest-path src-tauri/Cargo.toml` 通过；B、C 必须 `pnpm build`（= `tsc --noEmit` + `vite build`）通过。
+
+---
+
+## 7. 增补 · 关注名单（未戴帽的「需要关注」）
+
+用户反馈「怎么全部都是已经 st 的在列表，需要关注的、不是 st 的没在呢？」之后新增。
+
+- **数据**：`RiskUniverseItem` 增加 `revenue / netProfit / bps: number | null`，来自同一份 `RPT_LICO_FN_CPD`（`STY_UNIVERSE` 追加 `TOTAL_OPERATE_INCOME,PARENT_NETPROFIT,BPS`，**不增加请求**）。SQLite `risk_universe` 表加 `revenue REAL / net_profit REAL / bps REAL` 三列（`migrate()` 里 `has_column` 幂等补列，旧缓存清空重拉）。
+- **规则**（`src/lib/risk.ts`）：`riskAnnualFactor(reportDate)` → 3 月 ×4、6 月 ×2、9 月 ×4/3、12 月 ×1；`riskWatchStocks(universe, reportDate): RiskWatchStock[]` 从全市场剔除已戴帽（`riskIsST` / 风险警示板）后筛：
+  - 归母净利润 < 0 且 年化营收 < 板块红线 → `年化触线`（severity 3）
+  - 每股净资产 < 0 → `净资产为负`（severity 3）
+  - 亏损且年化营收 < 红线 1.25 倍 → `接近红线`（severity 1）
+  - 输出按 severity 降序 → netProfit 升序 → code 升序
+- **状态**：`state.riskUniverseReportDate: string`（`universe.reportDate`），`riskPane: "list" | "watch" | "help"`。
+- **视图**：左列 PANES 改「风险警示 / 关注 / 规则」三档；`renderWatchList()` / `renderWatchItem()`；行尾 `.rk-wtags` / `.rk-wtag.is-sev|is-mid` 写命中理由；顶栏 metric 加「关注名单」；hero 与帮助文案同步。
