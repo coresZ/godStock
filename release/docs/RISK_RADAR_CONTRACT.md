@@ -493,3 +493,15 @@ export function updateRiskStage(): void;
   - 输出按 severity 降序 → netProfit 升序 → code 升序
 - **状态**：`state.riskUniverseReportDate: string`（`universe.reportDate`），`riskPane: "list" | "watch" | "help"`。
 - **视图**：左列 PANES 改「风险警示 / 关注 / 规则」三档；`renderWatchList()` / `renderWatchItem()`；行尾 `.rk-wtags` / `.rk-wtag.is-sev|is-mid` 写命中理由；顶栏 metric 加「关注名单」；hero 与帮助文案同步。
+
+---
+
+## 8. 增补 · 会 ST 页签 + 刷新不抖动 + 搜索定位
+
+- **会 ST 口径（第二次修订）**：≠ 关注名单的 severity 子集。必须按 30 天结论：`riskEvaluate30(data, ev).big === "会 ST"`（「未判决即视为会 ST」：立案未结案 / 已收事先告知书）。
+- **候选池**：`risk_willst_candidates`（Rust，扫全市场公告 `np-anotice-stock` 无 stock_list，`page_size=100/page_index=1..500`，标题含「立案告知书 / 立案调查 / 被中国证监会立案 / 行政处罚事先告知书 / 行政处罚决定书 / 涉嫌信息披露违法违规 / 涉嫌违法违规」的 6 位 A 股代码，去重，6h 进程内缓存）∪ 关注名单 → 去重。
+- **筛选**（`main.ts` `ensureRiskWillStScan`）：对候选 4 并发 `api.riskStock(code)` → `riskEvaluate` + `riskEvaluate30` → 只有 `big === "会 ST"` 的进 `state.riskWillSt: RiskWillStHit[]`。进度 `state.riskWillStProgress {done,total,phase:"scan"|"eval"}`；`state.riskWillStLoading` / `riskWillStError` / `riskWillSt === null` 表示还没筛过。切到 willst 页签自动开筛；`[data-risk-willst-scan]` 重筛。
+- **`riskPane` 加 `"willst"`**：左列 PANES 四档「风险警示 / 关注 / 会 ST / 规则」；`renderWillStList()` 读 `state.riskWillSt`（null→进度/开始按钮；数组→命中列表）。`renderWillStHit` 行用 `.rk-wtag is-sev` 写「会 ST」。
+- **刷新抖动**：`renderResult()` 里 `state.riskLoading` 时往 `parts` 里 push `.rk-busy` 的旧做法删除（它占文档流 → 上下跳）。改为 `renderPanelColumn()` 在 `state.riskData !== null && state.riskLoading` 时输出 `.rk-panel-col` 内的绝对定位 `.rk-refreshing` 悬浮角标（`position:absolute; pointer-events:none`），不占位。
+- **搜索定位**：`runRiskQuery` 成功后（`main.ts` 的 `revealRiskListedStock`）若代码在左列任一名单（会 ST 名单看 `state.riskWillSt`）：切对应页签（`list` / `willst` / `watch`）、清除过滤词、把该 `.rk-item` 滚到 `.oh-list-body` 视野中间并加 `.is-located` 短暂高亮（1.6s 动画）。
+- **并发提速（多线程）**：`willst_candidates` 的 500 页公告扫描由串行改为 8 路并发（`tauri::async_runtime::spawn` 分批 8 页、按页序回填）→ 实测 47s → **12.1s**；**16 路会被接口限流（500 页全失败）→ 8 是安全上限**。前端 `ensureRiskWillStScan` 的逐只核实 worker 4 → **8 并发**。

@@ -654,3 +654,23 @@ export interface RiskProbe {
   ms: number;
   note: string;
 }
+
+/** 「会 ST」筛选的公告候选：全市场公告标题命中风险关键词的股票（再去跑 30 天结论）。 */
+export interface RiskWillStCandidate {
+  code: string;
+  name: string;
+  /** 命中关键词的公告标题（截断） */
+  title: string;
+  /** 公告日 YYYY-MM-DD */
+  date: string;
+}
+
+/** 「会 ST」名单条目：30 天结论 big === "会 ST" 的股票。 */
+export interface RiskWillStHit {
+  code: string;
+  name: string;
+  market: string;
+  score: number;
+  /** 30 天结论的 heading 文案（可含 <b>） */
+  headline: string;
+}

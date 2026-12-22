@@ -26,6 +26,7 @@ import type {
   RiskStockData,
   RiskUniverse,
   RiskUniverseItem,
+  RiskWillStCandidate,
   SearchItem,
   Stock,
 } from "./types";
@@ -1044,5 +1045,14 @@ export function buildRiskProbe(): RiskProbe[] {
     { name: "财务报表", ok: true, ms: 268, note: "RPT_F10_FINANCE_MAINFINADATA" },
     { name: "披露日历", ok: true, ms: 191, note: "RPT_PUBLIC_BS_APPOIN" },
     { name: "公司公告", ok: true, ms: 312, note: "np-anotice-stock" },
+  ];
+}
+
+/** 「会 ST」筛选的公告候选：300169 天晟新材有立案公告（mock 里 30 天结论=会 ST）；另两个陪跑不会命中。 */
+export function buildRiskWillStCandidates(): RiskWillStCandidate[] {
+  return [
+    { code: "300169", name: "天晟新材", title: "天晟新材:关于收到中国证监会立案告知书的公告", date: "2026-09-12" },
+    { code: "000520", name: "凤凰航运", title: "凤凰航运:2026年第三季度报告", date: "2026-10-28" },
+    { code: "000877", name: "天山股份", title: "天山股份:2026年第三季度报告", date: "2026-10-29" },
   ];
 }

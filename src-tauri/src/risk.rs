@@ -67,6 +67,13 @@ const FORECAST_ROWS_MAX: usize = 40;
 const FORECAST_WINDOW_DAYS: i64 = 720;
 const APPOINT_PS: i64 = 12;
 const ANN_PAGE_SIZE: i64 = 100;
+/// 「会 ST」公告候选全市场扫描：最多 500 页 × 100 条（`total_hits` 封顶 50000）。
+const WILLST_SCAN_MAX_PAGES: i64 = 500;
+/// 公告扫描的并发页数：500 页串行 ~47s，8 路并发 ~12s。
+/// 实测 16 路会被公告接口限流（500 页全部失败）→ 8 是安全上限，不要加。
+const WILLST_SCAN_CONCURRENCY: i64 = 8;
+/// 公告候选扫描结果缓存 6 小时（500 页并行约 8 秒，一次就够）。
+const WILLST_SCAN_TTL: i64 = 6 * 3600;
 /// 自检用探针代码（财报 / 预约披露 / 公告都齐全的票）。
 const PROBE_CODE: &str = "600519";
 
@@ -214,6 +221,18 @@ pub struct RiskProbe {
     pub ok: bool,
     pub ms: i64,
     pub note: String,
+}
+
+/// 「会 ST」筛选的公告候选：全市场公告标题里命中风险关键词的股票。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiskWillStCandidate {
+    pub code: String,
+    pub name: String,
+    /// 命中关键词的公告标题（截断 60 字内即可）
+    pub title: String,
+    /// 公告日 YYYY-MM-DD
+    pub date: String,
 }
 
 /* ————————————————— 接口响应包（两个 host 的 success 类型不同，分开建模） ————————————————— */
@@ -447,6 +466,94 @@ pub async fn probe(client: &Client) -> Vec<RiskProbe> {
     let ann_row = probe_row("公告", started, ann);
 
     vec![fin_row, appoint_row, ann_row]
+}
+
+/// 「会 ST」筛选的公告候选：扫全市场公告标题，返回命中风险关键词的股票。
+///
+/// 全市场公告接口（不带 `stock_list`）返回最新公告流，`sr=-1` 新 → 旧，每页 100 条；
+/// 最多扫 `WILLST_SCAN_MAX_PAGES` 页（约 4.7 万条 / 40 天）。单页失败跳过继续，
+/// 最终候选为空且全部页都失败才报错。成功结果进程内缓存 `WILLST_SCAN_TTL`（6 小时）。
+pub async fn willst_candidates(client: &Client) -> Result<Vec<RiskWillStCandidate>> {
+    if let Some(cached) = cache_read(&WILLST_CACHE, WILLST_CACHE_KEY, WILLST_SCAN_TTL) {
+        return Ok(cached);
+    }
+    let mut rows: Vec<Value> = Vec::new();
+    let mut ok_pages = 0usize;
+    let mut failed_pages = 0usize;
+    // 500 页串行约 47s → 按 8 页一批并发拉（tauri::async_runtime::spawn），按页序回填。
+    let mut page = 1i64;
+    while page <= WILLST_SCAN_MAX_PAGES {
+        let last = (page + WILLST_SCAN_CONCURRENCY - 1).min(WILLST_SCAN_MAX_PAGES);
+        let mut handles = Vec::new();
+        for p in page..=last {
+            let client = client.clone();
+            handles.push(tauri::async_runtime::spawn(async move {
+                (p, fetch_willst_page(&client, p).await)
+            }));
+        }
+        let mut reached_end = false;
+        for handle in handles {
+            match handle.await {
+                Ok((_, Ok(list))) => {
+                    ok_pages += 1;
+                    if list.is_empty() {
+                        reached_end = true;
+                    } else {
+                        rows.extend(list);
+                    }
+                }
+                Ok((p, Err(error))) => {
+                    failed_pages += 1;
+                    eprintln!("risk willst candidates page {p} skipped: {error:#}");
+                }
+                Err(error) => {
+                    failed_pages += 1;
+                    eprintln!("risk willst candidates page task join failed: {error}");
+                }
+            }
+        }
+        if reached_end {
+            break;
+        }
+        page = last + 1;
+    }
+    if failed_pages > 0 {
+        eprintln!("risk willst candidates: {failed_pages} page(s) failed");
+    }
+    let candidates = parse_willst_candidates(&rows);
+    eprintln!(
+        "risk willst candidates: {ok_pages} page(s) ok, {failed_pages} failed, {} candidates",
+        candidates.len()
+    );
+    if candidates.is_empty() && ok_pages == 0 {
+        return Err(anyhow!("全市场公告扫描失败：{failed_pages} 页全部失败"));
+    }
+    if !candidates.is_empty() {
+        cache_write(&WILLST_CACHE, WILLST_CACHE_KEY.to_string(), &candidates);
+    }
+    Ok(candidates)
+}
+
+/// 全市场公告的一页（不带 `stock_list`）。`data.list` 与单票公告同构。
+async fn fetch_willst_page(client: &Client, page: i64) -> Result<Vec<Value>> {
+    let page_size = ANN_PAGE_SIZE.to_string();
+    let page_index = page.to_string();
+    let url = build_url(
+        ANN_BASE,
+        &[
+            ("sr", "-1"),
+            ("page_size", page_size.as_str()),
+            ("page_index", page_index.as_str()),
+            ("ann_type", "A"),
+            ("client_source", "web"),
+        ],
+    )?;
+    let body = get_json(client, &url).await?;
+    let envelope: AnnEnvelope = serde_json::from_value(body).context("解析全市场公告响应包")?;
+    if envelope.success != 1 {
+        return Err(anyhow!("全市场公告接口返回 success={}", envelope.success));
+    }
+    Ok(envelope.data.map(|data| data.list).unwrap_or_default())
 }
 
 /* ————————————————— 单只票抓取 ————————————————— */
@@ -830,6 +937,73 @@ fn parse_ann_rows(rows: &[Value]) -> Vec<RiskAnnRow> {
         .collect()
 }
 
+/// 「会 ST」公告候选关键词：任一 `contains` 即命中（纯字符串匹配，不用 regex）。
+const WILLST_KEYWORDS: &[&str] = &[
+    "立案告知书",
+    "立案调查",
+    "被中国证监会立案",
+    "行政处罚事先告知书",
+    "行政处罚决定书",
+    "涉嫌信息披露违法违规",
+    "涉嫌违法违规",
+];
+
+/// 公告标题是否命中「会 ST」候选关键词（纯函数）。
+fn willst_title_hit(title: &str) -> bool {
+    WILLST_KEYWORDS.iter().any(|keyword| title.contains(keyword))
+}
+
+/// 公告行 → 「会 ST」候选：取 `codes[0]` 的股票代码 / 简称，按 code 去重留第一条。
+fn parse_willst_candidates(rows: &[Value]) -> Vec<RiskWillStCandidate> {
+    let mut out: Vec<RiskWillStCandidate> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for row in rows {
+        let title = text(row, "title");
+        if !willst_title_hit(&title) {
+            continue;
+        }
+        let Some(first) = row
+            .get("codes")
+            .and_then(Value::as_array)
+            .and_then(|codes| codes.first())
+        else {
+            continue;
+        };
+        let Some(code) = willst_stock_code(&text(first, "stock_code")) else {
+            continue;
+        };
+        if !seen.insert(code.clone()) {
+            continue;
+        }
+        out.push(RiskWillStCandidate {
+            code,
+            name: text(first, "short_name"),
+            title: truncate_willst_title(&title),
+            date: date10(row, "notice_date"),
+        });
+    }
+    out
+}
+
+/// 只认 6 位 A 股代码（0/3/6/8/9/4 开头）；可转债（113674 等 1 开头）要过滤掉。
+fn willst_stock_code(raw: &str) -> Option<String> {
+    let code = normalize_code(raw)?;
+    match code.as_bytes().first() {
+        Some(b'0') | Some(b'3') | Some(b'6') | Some(b'8') | Some(b'9') | Some(b'4') => Some(code),
+        _ => None,
+    }
+}
+
+/// 公告标题截到 60 字内（超长时留 59 字 + 省略号）。
+fn truncate_willst_title(title: &str) -> String {
+    if title.chars().count() <= 60 {
+        return title.to_string();
+    }
+    let mut out: String = title.chars().take(59).collect();
+    out.push('…');
+    out
+}
+
 /// 字段文本：字符串直接用，数字 / 布尔转字符串，`null` / 缺失给空串。
 fn text(row: &Value, key: &str) -> String {
     match row.get(key) {
@@ -891,7 +1065,10 @@ fn market_suffix(code: &str) -> &'static str {
 type Cache<T> = OnceLock<Mutex<HashMap<String, (i64, T)>>>;
 
 static STOCK_CACHE: Cache<RiskStockData> = OnceLock::new();
+static WILLST_CACHE: Cache<Vec<RiskWillStCandidate>> = OnceLock::new();
 static PERIOD_CACHE: OnceLock<Mutex<Option<(i64, String)>>> = OnceLock::new();
+/// 「会 ST」公告候选的进程内缓存 key（全市场只有这一份）。
+const WILLST_CACHE_KEY: &str = "all";
 
 fn cache_read<T: Clone>(cell: &'static Cache<T>, key: &str, ttl: i64) -> Option<T> {
     let mut map = cell
@@ -1216,6 +1393,31 @@ mod tests {
         assert_eq!(report_period_candidates(quarter_end)[0], "2026-09-30");
     }
 
+    #[test]
+    fn willst_keywords_and_candidates() {
+        // 关键词匹配：含「立案告知书」的标题命中，普通季报不命中。
+        assert!(willst_title_hit("某某:关于收到中国证监会立案告知书的公告"));
+        assert!(!willst_title_hit("某某:2026年第一季度报告"));
+        let long_title = format!("{}立案告知书", "测".repeat(70));
+        assert!(willst_title_hit(&long_title));
+        assert!(truncate_willst_title(&long_title).chars().count() <= 60);
+
+        let rows = vec![
+            json!({"title":"某某:关于收到中国证监会立案告知书的公告","notice_date":"2026-12-01 00:00:00","codes":[{"stock_code":"300001","short_name":"某某"}]}),
+            // 可转债代码 113674 不是股票，必须过滤。
+            json!({"title":"某某转债:关于收到中国证监会立案告知书的公告","notice_date":"2026-12-01 00:00:00","codes":[{"stock_code":"113674","short_name":"某某转债"}]}),
+            json!({"title":"某某:2026年第一季度报告","notice_date":"2026-11-01 00:00:00","codes":[{"stock_code":"300002","short_name":"某某"}]}),
+            // 同一只票重复命中：按 code 去重，保留最先遇到的第一条。
+            json!({"title":"某某:关于收到中国证监会立案告知书的公告（二）","notice_date":"2026-11-20 00:00:00","codes":[{"stock_code":"300001","short_name":"某某"}]}),
+        ];
+        let candidates = parse_willst_candidates(&rows);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].code, "300001");
+        assert_eq!(candidates[0].name, "某某");
+        assert_eq!(candidates[0].date, "2026-12-01");
+        assert!(candidates[0].title.contains("立案告知书"));
+    }
+
     /// 真实联网冒烟（默认跳过：`cargo test --lib risk:: -- --ignored --nocapture`）。
     /// 覆盖「12 页名单 → 落库 → 缓存命中」「单票五路抓取 → 进程内缓存命中」「三路自检」。
     #[test]
@@ -1289,5 +1491,23 @@ mod tests {
         assert!(probes.iter().all(|row| row.ok), "自检存在失败项");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 真实联网：全市场公告候选（8 路并发）扫描耗时与命中数。
+    /// `cargo test --lib risk:: -- --ignored --nocapture`
+    #[test]
+    #[ignore = "打真实东方财富接口，跑测试需要显式 --ignored"]
+    fn smoke_willst_candidates() {
+        let client = crate::source::client().expect("http client");
+        let started = Instant::now();
+        let candidates =
+            tauri::async_runtime::block_on(willst_candidates(&client)).expect("会 ST 公告候选");
+        println!(
+            "willst candidates: {} 只，耗时 {:.1}s",
+            candidates.len(),
+            started.elapsed().as_secs_f64()
+        );
+        assert!(!candidates.is_empty(), "候选为空");
+        assert!(candidates.iter().all(|c| c.code.len() == 6 && !c.title.is_empty()));
     }
 }

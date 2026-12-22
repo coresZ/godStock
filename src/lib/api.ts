@@ -18,6 +18,7 @@ import type {
   RiskProbe,
   RiskStockData,
   RiskUniverse,
+  RiskWillStCandidate,
   StockQuote,
   Period,
   ScreenResult,
@@ -136,6 +137,8 @@ export const api = {
   riskUniverse: (refresh = false) => call<RiskUniverse>("risk_universe", { refresh }),
   riskStock: (code: string, refresh = false) => call<RiskStockData>("risk_stock", { code, refresh }),
   riskProbe: () => call<RiskProbe[]>("risk_probe"),
+  /** 「会 ST」筛选第一步：全市场公告关键词候选（再去逐只跑 30 天结论）。 */
+  riskWillStCandidates: () => call<RiskWillStCandidate[]>("risk_willst_candidates"),
 };
 
 export const isTauri = () => Boolean(tauri());

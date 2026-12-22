@@ -1443,3 +1443,11 @@ pub async fn risk_stock(
 pub async fn risk_probe(state: State<'_, AppState>) -> Result<Vec<crate::risk::RiskProbe>, String> {
     Ok(crate::risk::probe(&state.client).await)
 }
+
+/// 「会 ST」筛选的公告候选（全市场公告标题关键词扫描）。
+#[tauri::command]
+pub async fn risk_willst_candidates(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::risk::RiskWillStCandidate>, String> {
+    crate::risk::willst_candidates(&state.client).await.map_err(|e| err(e))
+}

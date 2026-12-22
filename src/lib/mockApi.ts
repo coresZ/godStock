@@ -31,6 +31,7 @@ import {
   buildRiskProbe,
   buildRiskStock,
   buildRiskUniverse,
+  buildRiskWillStCandidates,
   mockCalendar,
   mockDay,
   mockIndices,
@@ -786,6 +787,8 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return buildRiskStock(String(args?.code ?? "")) as T;
     case "risk_probe":
       return buildRiskProbe() as T;
+    case "risk_willst_candidates":
+      return buildRiskWillStCandidates() as T;
     case "window_control":
     case "open_data_dir":
       return undefined as T;

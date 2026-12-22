@@ -2,7 +2,7 @@ import "./styles.css";
 import { api } from "./lib/api";
 import { closeDropdown, initDropdowns } from "./lib/dropdown";
 import { availableDates, filterStocks, findStock, neighbors, parseHash, state } from "./lib/state";
-import type { ChartPrefs, ChartSelection, KlineCandle, OtherModule, OtherTab, Period, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, ViewName, WatchStock } from "./lib/types";
+import type { ChartPrefs, ChartSelection, KlineCandle, OtherModule, OtherTab, Period, RiskWillStHit, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, ViewName, WatchStock } from "./lib/types";
 import { esc, fmtBytes, fmtClock, fmtMoney, fmtPct, fmtPrice, fmtShortDate, icon, pctToneClass, relTime, tierName, weekdayFromYmd } from "./lib/ui";
 import { KLineChart } from "./chart";
 import { TimeShareChart } from "./timeshare";
@@ -11,7 +11,7 @@ import { renderIndices, renderRail, renderTitlebar, syncLabel } from "./views/co
 import { renderLadder } from "./views/ladder";
 import { renderOther, sortedLhbBoard, updateOtherStage } from "./views/other";
 import { renderPool, updatePoolStage, updatePoolTable } from "./views/pool";
-import { riskSuggest } from "./lib/risk";
+import { riskEvaluate, riskEvaluate30, riskSuggest, riskWarningStocks, riskWatchStocks } from "./lib/risk";
 import { renderStrategy, renderStrategyStage, updateStrategyStage } from "./views/strategy";
 import { renderTimeline, timelineExportStocks, timelineExportText } from "./views/timeline";
 import { templateCsv } from "./lib/export";
@@ -744,6 +744,7 @@ const RISK_UNIVERSE_TTL = 12 * 60 * 60;
 let riskUniverseBusy = false;
 let riskQueryToken = 0;
 let riskSuggestSeq = 0;
+let riskWillStBusy = false;
 
 function riskUniverseStale(): boolean {
   if (!state.riskUniverse.length || !state.riskUniverseAt) return true;
@@ -774,11 +775,84 @@ async function ensureRiskUniverse(force = false): Promise<void> {
     state.riskUniverseReportDate = universe.reportDate;
     state.riskUniverseAt = universe.fetchedAt;
     state.riskUniverseError = universe.warning;
+    // 全市场名单变了，之前按旧名单筛的「会 ST」结果作废。
+    state.riskWillSt = null;
+    state.riskWillStError = null;
+    state.riskWillStProgress = null;
   } catch (e) {
     state.riskUniverseError = messageFrom(e, "全市场名单加载失败，仍可直接按 6 位代码查询");
   } finally {
     riskUniverseBusy = false;
     state.riskUniverseLoading = false;
+    refreshRiskStage();
+  }
+}
+
+/**
+ * 「会 ST」筛选（真正按 30 天结论）：
+ * 1) 取全市场公告关键词候选（Rust `risk_willst_candidates`）+ 关注名单，去重；
+ * 2) 逐只调用 riskStock 拿全量素材，跑 riskEvaluate30，只留 big === "会 ST"。
+ * 结果放 state.riskWillSt；错误放 state.riskWillStError。
+ */
+async function ensureRiskWillStScan(force = false): Promise<void> {
+  if (riskWillStBusy) return;
+  if (!force && state.riskWillSt !== null) return;
+  if (!state.riskUniverse.length) await ensureRiskUniverse();
+  riskWillStBusy = true;
+  state.riskWillStLoading = true;
+  state.riskWillStError = null;
+  state.riskWillStProgress = { done: 0, total: 0, phase: "scan" };
+  refreshRiskStage();
+  try {
+    const candidates = await api.riskWillStCandidates();
+    const pool = new Map<string, string>();
+    for (const c of candidates) pool.set(c.code, c.name || "");
+    for (const w of riskWatchStocks(state.riskUniverse, state.riskUniverseReportDate)) {
+      if (!pool.has(w.code)) pool.set(w.code, w.name);
+    }
+    const list = [...pool.entries()];
+    state.riskWillStProgress = { done: 0, total: list.length, phase: "eval" };
+    refreshRiskStage();
+    const hits: RiskWillStHit[] = [];
+    let cursor = 0;
+    let done = 0;
+    // 逐只 riskStock 是网络 I/O：并发 8 路（JS 单线程 + await，请求并行发）。
+    const WILLST_EVAL_WORKERS = 8;
+    const worker = async (): Promise<void> => {
+      while (cursor < list.length) {
+        const index = cursor;
+        cursor += 1;
+        const [code, name] = list[index];
+        try {
+          const data = await api.riskStock(code);
+          const ev = riskEvaluate(data);
+          const ev30 = riskEvaluate30(data, ev);
+          if (ev30.big === "会 ST") {
+            hits.push({
+              code: data.code || code,
+              name: data.name || name,
+              market: data.market || "",
+              score: ev30.score,
+              headline: ev30.headline,
+            });
+          }
+        } catch {
+          /* 单只失败跳过，不打断整体 */
+        }
+        done += 1;
+        state.riskWillStProgress = { done, total: list.length, phase: "eval" };
+        if (done % 4 === 0 || done === list.length) refreshRiskStage();
+      }
+    };
+    await Promise.all(Array.from({ length: WILLST_EVAL_WORKERS }, () => worker()));
+    hits.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code));
+    state.riskWillSt = hits;
+  } catch (e) {
+    state.riskWillStError = messageFrom(e, "会 ST 筛选失败，请稍后重试");
+  } finally {
+    riskWillStBusy = false;
+    state.riskWillStLoading = false;
+    state.riskWillStProgress = null;
     refreshRiskStage();
   }
 }
@@ -837,6 +911,7 @@ async function runRiskQuery(input: string, force = false): Promise<void> {
       refreshRiskStage();
     }
   }
+  if (token === riskQueryToken && state.riskData?.code === resolved.code) revealRiskListedStock(resolved.code);
 }
 
 /* —— 联想浮层：数据全在内存里筛，不需要防抖节流 —— */
@@ -913,11 +988,39 @@ async function runRiskProbe(): Promise<void> {
   }
 }
 
-/** 切换左列「风险警示股名单 / 关注名单 / 判定规则说明」。 */
-function selectRiskPane(pane: "list" | "watch" | "help"): void {
+/** 切换左列「风险警示股名单 / 关注名单 / 会 ST 名单 / 判定规则说明」。 */
+function selectRiskPane(pane: "list" | "watch" | "willst" | "help"): void {
   if (state.riskPane === pane) return;
   state.riskPane = pane;
   refreshRiskStage();
+  if (pane === "willst") void ensureRiskWillStScan();
+}
+
+/**
+ * 搜到的股票若在左列某份名单里：切到那个页签、把它滚到视野中间并短暂高亮。
+ * 不在任何名单里就什么都不做（右栏照常显示查询结果）。
+ */
+function revealRiskListedStock(code: string): void {
+  if (!code || state.view !== "other" || state.otherModule !== "risk") return;
+  const warnHit = riskWarningStocks(state.riskUniverse).some((row) => row.code === code);
+  const willStHit = !warnHit && (state.riskWillSt?.some((row) => row.code === code) ?? false);
+  const watchHit =
+    !warnHit && !willStHit && riskWatchStocks(state.riskUniverse, state.riskUniverseReportDate).some((row) => row.code === code);
+  const pane = warnHit ? "list" : willStHit ? "willst" : watchHit ? "watch" : null;
+  if (!pane) return;
+  const changed = state.riskPane !== pane || state.riskFilter !== "";
+  state.riskPane = pane;
+  if (state.riskFilter) state.riskFilter = "";
+  if (changed) refreshRiskStage();
+  requestAnimationFrame(() => {
+    const box = document.querySelector<HTMLElement>(".oh-list-body");
+    const el = box?.querySelector<HTMLElement>(`.rk-item[data-risk-code="${code}"]`);
+    if (!box || !el) return;
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    box.scrollTo({ top: Math.max(0, top - box.clientHeight / 2 + el.offsetHeight / 2), behavior: "smooth" });
+    el.classList.add("is-located");
+    window.setTimeout(() => el.classList.remove("is-located"), 1800);
+  });
 }
 
 
@@ -1998,7 +2101,7 @@ function handleClick(e: MouseEvent): void {
   const riskPaneBtn = target.closest<HTMLElement>("[data-risk-pane]");
   if (riskPaneBtn) {
     const pane = riskPaneBtn.dataset.riskPane;
-    selectRiskPane(pane === "help" ? "help" : pane === "watch" ? "watch" : "list");
+    selectRiskPane(pane === "help" ? "help" : pane === "watch" ? "watch" : pane === "willst" ? "willst" : "list");
     return;
   }
   if (target.closest("[data-risk-probe]")) {
@@ -2015,6 +2118,10 @@ function handleClick(e: MouseEvent): void {
   }
   if (target.closest("[data-risk-retry-uni]")) {
     void ensureRiskUniverse(true);
+    return;
+  }
+  if (target.closest("[data-risk-willst-scan]")) {
+    void ensureRiskWillStScan(true);
     return;
   }
   if (!target.closest(".rk-search")) closeRiskSuggest();
@@ -3540,7 +3647,7 @@ function openSettings(): void {
         <div class="setting-section">
           <div class="setting-label">关于</div>
           <div class="about-text">
-            天梯 · A股涨停复盘　<b>v1.7.1</b><br />
+            天梯 · A股涨停复盘　<b>v1.7.2</b><br />
             涨停与板块数据来自同花顺公开接口，K线来自东方财富公开接口。<br />
             所有数据仅用于学习复盘，不构成投资建议。快捷键：<b>Ctrl K</b> 搜索，<b>← →</b> 切换交易日，<b>Esc</b> 关闭浮层。
           </div>

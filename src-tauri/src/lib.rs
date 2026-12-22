@@ -179,7 +179,8 @@ pub fn run() {
             commands::iwc_get_snapshot,
             commands::risk_universe,
             commands::risk_stock,
-            commands::risk_probe
+            commands::risk_probe,
+            commands::risk_willst_candidates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tianti");

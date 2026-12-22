@@ -1,7 +1,7 @@
 /* 其他 · 风险雷达：输入代码/名称 → ST 风险结论。只做渲染与 data-* 标记，数据加载与事件分发在 main.ts。 */
 
 import { state } from "../lib/state";
-import type { RiskAnnRow, RiskFinRow, RiskStockData, RiskUniverseItem } from "../lib/types";
+import type { RiskAnnRow, RiskFinRow, RiskStockData, RiskUniverseItem, RiskWillStHit } from "../lib/types";
 import {
   riskEvaluate,
   riskEvaluate30,
@@ -24,10 +24,11 @@ const EXAMPLES: Array<{ code: string; name: string }> = [
   { code: "300750", name: "宁德时代" },
 ];
 
-/** 左列三档视图：风险警示股名单 / 关注名单 / 判定口径说明。 */
-const PANES: Array<{ key: "list" | "watch" | "help"; label: string; hint: string }> = [
+/** 左列四档视图：风险警示股名单 / 关注名单 / 会 ST 名单 / 判定口径说明。 */
+const PANES: Array<{ key: "list" | "watch" | "willst" | "help"; label: string; hint: string }> = [
   { key: "list", label: "风险警示", hint: "全市场风险警示股名单（已戴帽），点一行直接查询" },
   { key: "watch", label: "关注", hint: "未戴帽，但财务指标已触及 / 接近财务类退市红线" },
+  { key: "willst", label: "会 ST", hint: "按 30 天结论筛选：只有结论为「会 ST」的股票" },
   { key: "help", label: "规则", hint: "ST 判定口径、营收红线与评分说明" },
 ];
 
@@ -232,7 +233,13 @@ function renderWorkbench(): string {
 function renderListColumn(): string {
   const help = state.riskPane === "help";
   const body =
-    state.riskPane === "help" ? renderHelp() : state.riskPane === "watch" ? renderWatchList() : renderWarnList();
+    state.riskPane === "help"
+      ? renderHelp()
+      : state.riskPane === "watch"
+        ? renderWatchList()
+        : state.riskPane === "willst"
+          ? renderWillStList()
+          : renderWarnList();
   return `<div class="oh-col oh-list-col rk-list-col">
     ${renderListHead(help)}
     <div class="oh-list-body">${body}</div>
@@ -335,6 +342,80 @@ function renderWatchList(): string {
   return `${note}${matched.map(renderWatchItem).join("")}`;
 }
 
+function renderWillStList(): string {
+  const universe = state.riskUniverse;
+  if (!universe.length) {
+    if (state.riskUniverseLoading) return renderListSkeleton();
+    if (state.riskUniverseError) {
+      return `<div class="oh-empty is-error">
+        <b>会 ST 名单未加载</b>
+        <span>${esc(state.riskUniverseError)}</span>
+        <button class="chip" data-risk-retry-uni>${icon("refresh", 12)}<span>重试</span></button>
+      </div>`;
+    }
+    return `<div class="oh-empty">
+      <b>会 ST 名单尚未拉取</b>
+      <span>会 ST 名单需要先拉取一次全市场股票池（本地缓存 12 小时）。也可以直接在上方搜索代码查单只票。</span>
+      <button class="chip" data-risk-retry-uni>${icon("refresh", 12)}<span>拉取名单</span></button>
+    </div>`;
+  }
+  if (state.riskWillSt === null) {
+    if (state.riskWillStLoading) {
+      const progress = state.riskWillStProgress;
+      const progressText =
+        progress === null
+          ? "正在准备…"
+          : progress.phase === "scan"
+            ? "正在扫描全市场公告候选…"
+            : `正在逐只核实 30 天结论 ${progress.done} / ${progress.total}…`;
+      return `<div class="oh-empty">
+        <b>正在按 30 天结论筛选「会 ST」…</b>
+        <span>${progressText}</span>
+      </div>`;
+    }
+    if (state.riskWillStError) {
+      return `<div class="oh-empty is-error">
+        <b>会 ST 筛选失败</b>
+        <span>${esc(state.riskWillStError)}</span>
+        <button class="chip" data-risk-willst-scan>${icon("refresh", 12)}<span>重试</span></button>
+      </div>`;
+    }
+    return `<div class="oh-empty">
+      <b>会 ST 名单还没筛选</b>
+      <span>把关注名单 + 近期公告命中（立案 / 处罚）的候选逐只跑 30 天结论，只留结论为「会 ST」的股票。</span>
+      <button class="chip" data-risk-willst-scan>${icon("radar", 12)}<span>开始筛选</span></button>
+    </div>`;
+  }
+  const all = state.riskWillSt;
+  const keyword = state.riskFilter.trim();
+  const kw = keyword.toUpperCase();
+  const rows = kw ? all.filter((row) => row.code.includes(keyword) || row.name.toUpperCase().includes(kw)) : all;
+  if (!rows.length) {
+    if (!kw) {
+      return `<div class="oh-empty"><b>没有结论为「会 ST」的股票</b><span>已按 30 天结论（含公告关键词、案件状态）逐只筛过候选，目前没有命中。</span></div>`;
+    }
+    return `<div class="oh-empty">
+      <b>没有匹配的会 ST 股</b>
+      <span>过滤词「${esc(keyword)}」没有命中会 ST 名单里的 ${all.length} 只股票，换个名称片段或代码再试。</span>
+    </div>`;
+  }
+  const note = `<div class="rk-list-note">按 30 天结论筛选：只保留结论是「会 ST」的股票（「未判决即视为会 ST」：立案未结案 / 已收事先告知书）。不是关注名单的照搬。共 ${rows.length} 只。</div>`;
+  const rescan = `<div class="rk-list-note"><button class="chip" data-risk-willst-scan title="重新筛选会 ST 名单">${icon("refresh", 12)}<span>重新筛选</span></button></div>`;
+  return `${note}${rescan}${rows.map(renderWillStHit).join("")}`;
+}
+
+function renderWillStHit(row: RiskWillStHit): string {
+  const active = row.code === state.riskCode ? " is-active" : "";
+  return `<button class="oh-row rk-item${active}" data-risk-code="${esc(row.code)}" title="查询 ${esc(row.name)} 的 ST 风险">
+    <span class="oh-row-main">
+      <span class="oh-row-name">${esc(row.name)}</span>
+      <span class="oh-row-sub"><span class="oh-code">${esc(row.code)}</span>${row.market ? ` · ${esc(row.market)}` : ""}</span>
+    </span>
+    <span class="rk-wtags"><i class="rk-wtag is-sev">会 ST</i><span class="rk-wscore">${row.score}分</span></span>
+    <span class="oh-row-num">${icon("chevronRight", 13)}</span>
+  </button>`;
+}
+
 function renderWatchItem(row: RiskWatchStock): string {
   const active = row.code === state.riskCode ? " is-active" : "";
   const tags = row.reasons
@@ -387,7 +468,7 @@ function renderHelp(): string {
     </section>
     <section class="rk-help-sec">
       <h4>关注名单怎么来</h4>
-      <p>先从全市场剔除已戴帽的（风险警示板 / 简称 ST），再按最新报告期的财务数据机械筛选：① 归母净利润为负且年化营收低于板块红线（「年化触线」）；② 每股净资产为负（「净资产为负」）；③ 亏损且年化营收低于红线 1.25 倍（「接近红线」）。年化系数：一季报 ×4、中报 ×2、三季报 ×4/3、年报 ×1。名单只是公开财务数据的推算，不是交易所名单。</p>
+      <p>先从全市场剔除已戴帽的（风险警示板 / 简称 ST），再按最新报告期的财务数据机械筛选：① 归母净利润为负且年化营收低于板块红线（「年化触线」）；② 每股净资产为负（「净资产为负」）；③ 亏损且年化营收低于红线 1.25 倍（「接近红线」）。年化系数：一季报 ×4、中报 ×2、三季报 ×4/3、年报 ×1。名单只是公开财务数据的推算，不是交易所名单。「会 ST」页签不是关注名单的子集：它把关注名单 + 近期公告命中立案 / 处罚关键词的候选逐只跑 30 天结论，只留下结论为「会 ST」的股票（「未判决即视为会 ST」：立案未结案 / 已收事先告知书）。</p>
     </section>
     <section class="rk-help-sec">
       <h4>未来 30 天窗口</h4>
@@ -409,7 +490,13 @@ function renderHelp(): string {
 /* ————————————————— 右列 · 状态分发 ————————————————— */
 
 function renderPanelColumn(): string {
-  return `<div class="oh-col"><div class="oh-panel-body rk-result-body">${renderResult()}</div></div>`;
+  const refreshing = state.riskData !== null && state.riskLoading;
+  const refreshingName = state.riskData ? state.riskData.name || state.riskData.code : "";
+  return `<div class="oh-col rk-panel-col"><div class="oh-panel-body rk-result-body">${renderResult()}</div>${
+    refreshing
+      ? `<div class="rk-refreshing" role="status">${icon("activity", 12)}<span>正在刷新 ${esc(refreshingName)}…</span></div>`
+      : ""
+  }</div>`;
 }
 
 function renderResult(): string {
@@ -424,9 +511,6 @@ function renderResult(): string {
   const split = riskSplitData(data);
   const parts: string[] = [];
   if (state.riskError) parts.push(renderErrorBlock());
-  if (state.riskLoading) {
-    parts.push(`<div class="rk-busy">${icon("activity", 12)}<span>正在刷新 ${esc(data.name || data.code)} 的风险数据…</span></div>`);
-  }
   parts.push(renderVerdict(data, ev30));
   parts.push(renderIdentity(data, ev));
   parts.push(renderReasons(ev30));
@@ -447,7 +531,7 @@ function renderHero(): string {
   return `<div class="rk-hero">
     ${icon("radar", 34, "rk-hero-mark")}
     <h3 class="rk-hero-title">输入股票代码，看它离 ST 有多远</h3>
-    <p class="rk-hero-desc">查一只票「未来 30 天会不会被 ST」的结论、下一份年报的中期风险评分，以及逐条可核的判定依据、财务走势与公告风险信号。左边常驻全市场风险警示股名单与关注名单，可以当参照物。</p>
+    <p class="rk-hero-desc">查一只票「未来 30 天会不会被 ST」的结论、下一份年报的中期风险评分，以及逐条可核的判定依据、财务走势与公告风险信号。左边常驻风险警示 / 关注 / 会 ST 三份名单，可以当参照物。</p>
     <div class="rk-hero-chips">${examples}</div>
     <p class="rk-hero-note">结论来自公开财务数据与公告关键词的推断，不是交易所的认定结果。</p>
   </div>`;

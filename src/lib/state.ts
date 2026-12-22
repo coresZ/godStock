@@ -23,6 +23,7 @@ import type {
   RiskProbe,
   RiskStockData,
   RiskUniverseItem,
+  RiskWillStHit,
   ScreenResult,
   SearchItem,
   Stock,
@@ -161,13 +162,19 @@ export interface AppState {
   riskCode: string;
   riskLoading: boolean;
   riskError: string | null;
-  /** 左列：风险警示股名单 / 关注名单 / 判定规则说明 */
-  riskPane: "list" | "watch" | "help";
+  /** 左列：风险警示股名单 / 关注名单 / 会 ST 名单 / 判定规则说明 */
+  riskPane: "list" | "watch" | "willst" | "help";
   /** 名单过滤词 */
   riskFilter: string;
   /** 数据源自检结果，null 表示没自检过 */
   riskProbe: RiskProbe[] | null;
   riskProbing: boolean;
+  /** 30 天结论为「会 ST」的名单；null = 还没筛选过 */
+  riskWillSt: RiskWillStHit[] | null;
+  riskWillStLoading: boolean;
+  /** 筛选进度：phase scan=扫全市场公告候选，eval=逐只跑 30 天结论 */
+  riskWillStProgress: { done: number; total: number; phase: "scan" | "eval" } | null;
+  riskWillStError: string | null;
 }
 
 const DEFAULT_CHART_RANGES: Record<Period, number> = {
@@ -343,6 +350,10 @@ export const state: AppState = {
   riskFilter: "",
   riskProbe: null,
   riskProbing: false,
+  riskWillSt: null,
+  riskWillStLoading: false,
+  riskWillStProgress: null,
+  riskWillStError: null,
 };
 
 /** 「其他」页的模块顺序，同时作为 hash 第二段的合法值（`#/other/risk`）。 */

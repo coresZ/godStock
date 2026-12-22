@@ -5377,6 +5377,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .rk-item .oh-row-num { color: var(--faint); transition: color .15s, transform .15s; }
 .rk-item:hover .oh-row-num { color: var(--brass-text); transform: translateX(1px); }
 .rk-item.is-active { background: var(--surface-2); box-shadow: inset 2px 0 var(--brass); }
+.rk-item.is-located { animation: rkLocate 1.6s ease-out; }
+@keyframes rkLocate { 0% { background: var(--brass-soft); } 100% { background: transparent; } }
 .rk-list-note { padding: 10px 4px; font-size: 10.5px; color: var(--muted); line-height: 1.6; }
 
 /* 关注名单行尾的命中理由小标签：年化触线 / 净资产为负 → 朱砂，接近红线 → 铜金 */
@@ -5392,6 +5394,8 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 }
 .rk-wtag.is-sev { background: var(--up-soft); color: var(--up); }
 .rk-wtag.is-mid { background: var(--brass-soft); color: var(--brass-text); }
+/* 「会 ST」行尾的参考分（和标签同组，窄屏不挤副标题） */
+.rk-wscore { font-family: var(--mono); font-size: 10px; color: var(--brass-text); font-variant-numeric: tabular-nums; }
 
 /* —— 左列 · 规则说明 —— */
 .rk-help { padding: 2px 4px 16px; font-size: 11.5px; line-height: 1.72; color: var(--muted); }
@@ -5475,6 +5479,26 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   color: var(--brass-text);
 }
 .rk-busy .icon { animation: rkSpin 1.1s linear infinite; }
+
+/* —— 刷新角标：绝对定位，不占文档流（取代原来插在结果顶部的 .rk-busy 块，避免上下抖动） —— */
+.rk-panel-col { position: relative; }
+.rk-refreshing {
+  position: absolute;
+  top: 6px;
+  right: 20px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: 1px solid var(--brass-line);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 10.5px;
+  color: var(--brass-text);
+  pointer-events: none;
+}
+.rk-refreshing .icon { width: 11px; height: 11px; animation: rkSpin 1.1s linear infinite; }
 .rk-error {
   display: flex;
   align-items: flex-start;
@@ -5896,6 +5920,7 @@ input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
   .rk-card { padding: 14px 17px 16px; margin-bottom: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rk-probe-btn.is-busy .icon, .rk-busy .icon { animation: none; }
+  .rk-probe-btn.is-busy .icon, .rk-busy .icon, .rk-refreshing .icon { animation: none; }
   .rk-item .oh-row-num, .rk-field, .rk-filter, .rk-sugg-item { transition: none; }
+  .rk-item.is-located { animation: none; }
 }
