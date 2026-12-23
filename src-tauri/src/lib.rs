@@ -7,6 +7,7 @@ mod risk;
 mod source;
 mod splash;
 mod strategy;
+mod update;
 mod win;
 mod yyz_tags;
 
@@ -181,6 +182,9 @@ pub fn run() {
             commands::risk_stock,
             commands::risk_probe,
             commands::risk_willst_candidates,
+            commands::update_check,
+            commands::update_download,
+            commands::update_apply,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tianti");

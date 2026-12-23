@@ -112,6 +112,13 @@ jobs:
           Write-Host "TianTi.exe $exeHash"
           Write-Host "$zipName $zipHash"
 
+      - name: Generate update manifest (update.json)
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/generate-update-json.ps1 -Version $version -NotesFile "release/RELEASE_NOTES-v$version.md" -ExePath "release-package/TianTi.exe" -OutFile "release-package/update.json"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -126,3 +133,4 @@ jobs:
             release-package/TianTi-*-win-x64.zip
             release-package/SHA256SUMS.txt
             release-package/TianTi-*-win-x64.zip.sha256
+            release-package/update.json

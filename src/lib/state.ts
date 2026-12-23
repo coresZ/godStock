@@ -24,6 +24,7 @@ import type {
   RiskStockData,
   RiskUniverseItem,
   RiskWillStHit,
+  UpdateCheckResult,
   ScreenResult,
   SearchItem,
   Stock,
@@ -175,6 +176,17 @@ export interface AppState {
   /** 筛选进度：phase scan=扫全市场公告候选，eval=逐只跑 30 天结论 */
   riskWillStProgress: { done: number; total: number; phase: "scan" | "eval" } | null;
   riskWillStError: string | null;
+  /* ——— 自动更新（免安装版） ——— */
+  updateChecking: boolean;
+  /** 最近一次 update_check 的结果 */
+  updateInfo: UpdateCheckResult | null;
+  updateError: string | null;
+  updateDownloading: boolean;
+  /** 0–100 */
+  updateProgress: number;
+  /** 已下载并校验完成，可 update_apply */
+  updateReady: boolean;
+  updateApplying: boolean;
 }
 
 const DEFAULT_CHART_RANGES: Record<Period, number> = {
@@ -354,6 +366,13 @@ export const state: AppState = {
   riskWillStLoading: false,
   riskWillStProgress: null,
   riskWillStError: null,
+  updateChecking: false,
+  updateInfo: null,
+  updateError: null,
+  updateDownloading: false,
+  updateProgress: 0,
+  updateReady: false,
+  updateApplying: false,
 };
 
 /** 「其他」页的模块顺序，同时作为 hash 第二段的合法值（`#/other/risk`）。 */

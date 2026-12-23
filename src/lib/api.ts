@@ -20,6 +20,7 @@ import type {
   RiskUniverse,
   RiskWillStCandidate,
   StockQuote,
+  UpdateCheckResult,
   Period,
   ScreenResult,
   SearchItem,
@@ -139,6 +140,12 @@ export const api = {
   riskProbe: () => call<RiskProbe[]>("risk_probe"),
   /** 「会 ST」筛选第一步：全市场公告关键词候选（再去逐只跑 30 天结论）。 */
   riskWillStCandidates: () => call<RiskWillStCandidate[]>("risk_willst_candidates"),
+  /* ——— 自动更新（免安装版，GitHub Release update.json） ——— */
+  updateCheck: () => call<UpdateCheckResult>("update_check"),
+  /** 下载并校验新版本 exe；返回本机暂存路径。进度走 `update:progress` 事件。 */
+  updateDownload: () => call<string>("update_download"),
+  /** 启动替换 helper 并退出当前进程；重启后即为新版本。 */
+  updateApply: () => call<void>("update_apply"),
 };
 
 export const isTauri = () => Boolean(tauri());

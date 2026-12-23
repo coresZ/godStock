@@ -1451,3 +1451,31 @@ pub async fn risk_willst_candidates(
 ) -> Result<Vec<crate::risk::RiskWillStCandidate>, String> {
     crate::risk::willst_candidates(&state.client).await.map_err(|e| err(e))
 }
+
+/* ——— 其他 · 自动更新（免安装版，GitHub Releases update.json） ———
+   检查 / 下载 / 校验 / 自替换全在 `update.rs`；前端只调这三个 command。 */
+
+/// 拉取最新 `update.json` 并与当前版本比较。
+#[tauri::command]
+pub async fn update_check(
+    state: State<'_, AppState>,
+) -> Result<crate::update::UpdateCheck, String> {
+    crate::update::check(&state.client).await.map_err(|e| err(e))
+}
+
+/// 下载并校验新版 `TianTi.exe`，返回暂存文件的绝对路径。进度走 `update:progress` 事件。
+#[tauri::command]
+pub async fn update_download(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    crate::update::download(&state.client, &app)
+        .await
+        .map_err(|e| err(e))
+}
+
+/// 启动替换 helper 并退出当前进程；重启后即为新版本。
+#[tauri::command]
+pub fn update_apply(app: tauri::AppHandle) -> Result<(), String> {
+    crate::update::apply(&app).map_err(|e| err(e))
+}

@@ -789,6 +789,25 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
       return buildRiskProbe() as T;
     case "risk_willst_candidates":
       return buildRiskWillStCandidates() as T;
+    case "update_check": {
+      const hasNew = new URLSearchParams(location.search).get("update") === "1";
+      return {
+        currentVersion: "1.8.0",
+        latestVersion: hasNew ? "1.8.1" : "1.8.0",
+        available: hasNew,
+        unsupported: false,
+        notes: hasNew ? "v1.8.1 更新说明示例：\n- 修复已知问题\n- 体验优化" : "",
+        publishedAt: "2026-12-23T00:00:00Z",
+        filename: "TianTi.exe",
+        url: "https://github.com/coresZ/godStock/releases/download/v1.8.1/TianTi.exe",
+        size: 11808256,
+        sha256: "00".repeat(32),
+      } as T;
+    }
+    case "update_download":
+      return "C:\\Temp\\TianTi\\update\\1.8.1\\TianTi.exe" as T;
+    case "update_apply":
+      return undefined as T;
     case "window_control":
     case "open_data_dir":
       return undefined as T;

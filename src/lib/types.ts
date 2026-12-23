@@ -674,3 +674,27 @@ export interface RiskWillStHit {
   /** 30 天结论的 heading 文案（可含 <b>） */
   headline: string;
 }
+
+/* ————————————————— 自动更新（免安装版） ————————————————— */
+
+/** `update_check` 的结果：当前版本 vs 最新 release 的 update.json。 */
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  available: boolean;
+  /** 当前版本低于 minSupportedVersion，不能自动安装（去 GitHub 手动下） */
+  unsupported: boolean;
+  notes: string;
+  publishedAt: string;
+  filename: string;
+  url: string;
+  size: number;
+  sha256: string;
+}
+
+/** 下载进度（`update:progress` 事件 payload，也用于同步阻塞阶段）。 */
+export interface UpdateProgress {
+  downloaded: number;
+  total: number;
+  percent: number;
+}

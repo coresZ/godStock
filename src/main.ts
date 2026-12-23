@@ -2,7 +2,7 @@ import "./styles.css";
 import { api } from "./lib/api";
 import { closeDropdown, initDropdowns } from "./lib/dropdown";
 import { availableDates, filterStocks, findStock, neighbors, parseHash, state } from "./lib/state";
-import type { ChartPrefs, ChartSelection, KlineCandle, OtherModule, OtherTab, Period, RiskWillStHit, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, ViewName, WatchStock } from "./lib/types";
+import type { ChartPrefs, ChartSelection, KlineCandle, OtherModule, OtherTab, Period, RiskWillStHit, SearchItem, StrategyProfile, StrategyStage, StrategyTab, Theme, UpdateProgress, ViewName, WatchStock } from "./lib/types";
 import { esc, fmtBytes, fmtClock, fmtMoney, fmtPct, fmtPrice, fmtShortDate, icon, pctToneClass, relTime, tierName, weekdayFromYmd } from "./lib/ui";
 import { KLineChart } from "./chart";
 import { TimeShareChart } from "./timeshare";
@@ -157,9 +157,11 @@ async function start(): Promise<void> {
   renderShell();
   bindGlobals();
   listenHistoryProgress();
+  listenUpdateProgress();
   window.addEventListener("resize", syncToolbarOverflow);
   booted = true;
   window.setTimeout(notifyReady, 60);
+  window.setTimeout(() => maybeAutoUpdateCheck(), 8000);
 
   void loadIndices(marketSessionOpen());
   window.setInterval(() => {
@@ -3647,10 +3649,11 @@ function openSettings(): void {
         <div class="setting-section">
           <div class="setting-label">关于</div>
           <div class="about-text">
-            天梯 · A股涨停复盘　<b>v1.7.2</b><br />
+            天梯 · A股涨停复盘　<b>v1.8.0</b><br />
             涨停与板块数据来自同花顺公开接口，K线来自东方财富公开接口。<br />
             所有数据仅用于学习复盘，不构成投资建议。快捷键：<b>Ctrl K</b> 搜索，<b>← →</b> 切换交易日，<b>Esc</b> 关闭浮层。
           </div>
+          ${renderUpdateBox()}
         </div>
       </div>
       <div class="modal-foot"><button class="btn" data-settings-close>完成</button></div>
@@ -3715,6 +3718,34 @@ function openSettings(): void {
       toast(messageFrom(e, "清理失败"), "error");
     }
   });
+  overlay.addEventListener("click", (ev) => {
+    const target = ev.target as HTMLElement;
+    if (target.closest("[data-update-check]")) {
+      void checkForUpdates(true);
+      return;
+    }
+    if (target.closest("[data-update-download]")) {
+      void downloadUpdate();
+      return;
+    }
+    if (target.closest("[data-update-apply]")) {
+      void applyUpdate();
+      return;
+    }
+    if (target.closest("[data-update-skip]")) {
+      skipUpdateVersion();
+    }
+  });
+  overlay.addEventListener("change", (ev) => {
+    const target = ev.target as HTMLElement;
+    if (target.matches("[data-update-auto]")) {
+      try {
+        localStorage.setItem(UPDATE_AUTO_KEY, (target as HTMLInputElement).checked ? "1" : "0");
+      } catch {
+        /* storage optional */
+      }
+    }
+  });
 
   void api
     .getDataInfo()
@@ -3735,8 +3766,196 @@ function openSettings(): void {
     });
 }
 
-function openDateMenu(): void {
-  closeOverlay();
+/* ————————————————— 自动更新（免安装版） ————————————————— */
+
+const UPDATE_LAST_CHECK_KEY = "tianti.update.lastCheck";
+const UPDATE_AUTO_KEY = "tianti.update.autoCheck";
+const UPDATE_SKIP_KEY = "tianti.update.skipped";
+const UPDATE_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
+
+function updateAutoCheckEnabled(): boolean {
+  try {
+    return localStorage.getItem(UPDATE_AUTO_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function updateSkippedVersion(): string {
+  try {
+    return localStorage.getItem(UPDATE_SKIP_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function updateSizeText(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function renderUpdateBox(): string {
+  const info = state.updateInfo;
+  const busy = state.updateChecking || state.updateDownloading || state.updateApplying;
+  let line = "点「检查更新」看看有没有新版本。";
+  let tone = "";
+  let notes = "";
+  if (state.updateChecking) line = "正在检查更新…";
+  else if (state.updateDownloading) line = `正在下载更新 ${Math.round(state.updateProgress)}%…`;
+  else if (state.updateApplying) line = "正在重启并更新…";
+  else if (state.updateError) {
+    line = `更新失败：${state.updateError}`;
+    tone = "is-error";
+  } else if (info?.available) {
+    if (state.updateReady) {
+      line = `新版本 v${info.latestVersion} 已下载并校验通过，重启后生效。`;
+    } else if (info.unsupported) {
+      line = `当前版本过旧，无法自动更新；请到 GitHub Releases 手动下载 v${info.latestVersion}。`;
+      tone = "is-error";
+    } else if (updateSkippedVersion() === info.latestVersion) {
+      line = `已跳过 v${info.latestVersion}（仍可手动更新）。`;
+    } else {
+      line = `发现新版本 v${info.latestVersion}${info.size ? ` · ${updateSizeText(info.size)}` : ""}`;
+      notes = info.notes ? `<div class="update-notes">${esc(info.notes.slice(0, 600))}</div>` : "";
+    }
+  } else if (info) {
+    line = `已是最新版本 v${info.currentVersion}`;
+  }
+
+  const actions: string[] = [];
+  if (info?.available && !state.updateReady && !info.unsupported && !busy) {
+    actions.push(`<button class="btn-quiet" data-update-download>${icon("download", 12)}<span>下载并更新</span></button>`);
+    if (updateSkippedVersion() !== info.latestVersion) {
+      actions.push(`<button class="btn-quiet" data-update-skip><span>跳过此版本</span></button>`);
+    }
+  }
+  if (state.updateReady && !state.updateApplying) {
+    actions.push(`<button class="btn-quiet" data-update-apply>${icon("refresh", 12)}<span>立即重启并更新</span></button>`);
+  }
+
+  return `<div class="update-box" id="update-box">
+    <div class="update-head">
+      <span class="update-title">自动更新</span>
+      <span class="update-version">当前版本 v${esc(info?.currentVersion || "1.8.0")}</span>
+      <span class="update-state ${tone}">${esc(line)}</span>
+      <span class="spacer"></span>
+      <button class="btn-quiet" data-update-check${busy ? " disabled" : ""}>${icon("refresh", 12)}<span>检查更新</span></button>
+    </div>
+    ${actions.length ? `<div class="update-actions">${actions.join("")}</div>` : ""}
+    ${notes}
+    <label class="update-auto"><input type="checkbox" data-update-auto ${updateAutoCheckEnabled() ? "checked" : ""} /> 启动时自动检查更新</label>
+  </div>`;
+}
+
+function refreshUpdateBox(): void {
+  const box = document.getElementById("update-box");
+  if (box) box.outerHTML = renderUpdateBox();
+}
+
+async function checkForUpdates(manual = true): Promise<void> {
+  if (state.updateChecking || state.updateDownloading || state.updateApplying) return;
+  state.updateChecking = true;
+  state.updateError = null;
+  state.updateReady = false;
+  refreshUpdateBox();
+  try {
+    const info = await api.updateCheck();
+    state.updateInfo = info;
+    try {
+      localStorage.setItem(UPDATE_LAST_CHECK_KEY, String(Date.now()));
+    } catch {
+      /* storage optional */
+    }
+    if (!manual && info.available && updateSkippedVersion() !== info.latestVersion) {
+      toast(`发现新版本 v${info.latestVersion}，可在「设置 → 关于」里更新`);
+    }
+  } catch (e) {
+    if (manual) state.updateError = messageFrom(e, "检查更新失败");
+  } finally {
+    state.updateChecking = false;
+    refreshUpdateBox();
+  }
+}
+
+async function downloadUpdate(): Promise<void> {
+  if (state.updateDownloading || !state.updateInfo?.available) return;
+  state.updateDownloading = true;
+  state.updateProgress = 0;
+  state.updateError = null;
+  state.updateReady = false;
+  refreshUpdateBox();
+  try {
+    await api.updateDownload();
+    state.updateReady = true;
+  } catch (e) {
+    state.updateError = messageFrom(e, "下载更新失败");
+  } finally {
+    state.updateDownloading = false;
+    refreshUpdateBox();
+  }
+}
+
+async function applyUpdate(): Promise<void> {
+  if (state.updateApplying) return;
+  state.updateApplying = true;
+  state.updateError = null;
+  refreshUpdateBox();
+  try {
+    await api.updateApply();
+  } catch (e) {
+    state.updateApplying = false;
+    state.updateError = messageFrom(e, "启动更新失败");
+    refreshUpdateBox();
+  }
+}
+
+function skipUpdateVersion(): void {
+  const v = state.updateInfo?.latestVersion;
+  if (!v) return;
+  try {
+    localStorage.setItem(UPDATE_SKIP_KEY, v);
+  } catch {
+    /* storage optional */
+  }
+  refreshUpdateBox();
+}
+
+function maybeAutoUpdateCheck(): void {
+  if (!updateAutoCheckEnabled()) return;
+  let last = 0;
+  try {
+    last = Number(localStorage.getItem(UPDATE_LAST_CHECK_KEY) || 0);
+  } catch {
+    last = 0;
+  }
+  if (Date.now() - last < UPDATE_CHECK_INTERVAL) return;
+  void checkForUpdates(false);
+}
+
+function listenUpdateProgress(): void {
+  const bus = (
+    window as unknown as {
+      __TAURI__?: {
+        event?: {
+          listen: <T>(name: string, handler: (event: { payload: T }) => void) => Promise<() => void>;
+        };
+      };
+    }
+  ).__TAURI__?.event;
+  if (!bus) return;
+  void bus
+    .listen<UpdateProgress>("update:progress", (event) => {
+      const pct = Number(event.payload?.percent);
+      if (Number.isFinite(pct)) state.updateProgress = Math.max(0, Math.min(100, pct));
+      refreshUpdateBox();
+    })
+    .catch(() => {
+      /* progress is optional; command still resolves */
+    });
+}
+
+function openDateMenu(): void {  closeOverlay();
   overlayKind = "date";
   const trigger = document.querySelector<HTMLElement>(".date-trigger");
   if (!trigger) return;
